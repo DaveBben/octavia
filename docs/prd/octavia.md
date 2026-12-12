@@ -62,7 +62,7 @@ Last real case: unknown. The owner can supply a recent misheard or dropped comma
 
 - Built by the owner, rather than set up from Home Assistant's own voice feature (Assist). Recorded as the owner's choice; Assist can still serve as a reference.
 - Fully offline apart from weather data: no cloud speech recognition, speech synthesis or language model.
-- Runs on hardware in the house. Which hardware is unknown, and the budget is unknown (owner to set).
+- Runs on hardware in the house, with under 8 GB of VRAM for any language model. The budget is unknown (owner to set).
 - Uses the existing Home Assistant setup as the only way to switch lights.
 - Deadline: phase 1 by 2027-01-12.
 - Must work for every household member, including anyone with an accent. Who is in the household is unknown (owner to list).
@@ -78,15 +78,14 @@ The owner runs, monitors and repairs Octavia and pays for its hardware and elect
 
 ## Risks and assumptions
 
-- Software that runs offline on hardware within the budget answers general questions correctly and in a time the household accepts — prove it with a spike (a short, throwaway experiment that answers one question) before any story on R-4. This could kill the product as scoped.
-- Offline speech recognition hears the household well enough to meet the 19-in-20 accuracy target from across the room — prove it with a spike in the first room before any story on R-1 or R-6.
-- 1.5 seconds is reachable for light commands with offline speech recognition — found out by the same spike.
-- One month is enough for a from-scratch build — found out when the spikes finish; if not, phase 1 drops R-4 or moves the date.
+- An offline language model answers general questions well enough, and offline speech recognition meets the 1.5-second and 19-in-20 targets — the owner has confirmed both from experience, so no spike is planned. Found wrong if the success measures miss in the first week of use.
+- A language model that fits in under 8 GB of VRAM (graphics-card memory) can pick the right action for a request quickly enough — a spike (a short, throwaway experiment that answers one question) finds the fastest such model before stories S-1 to S-4 are built.
+- One month is enough for a from-scratch build — found out after the spike; if not, phase 1 drops R-4 or moves the date.
 - The household accepts a new wake word — found out in the first week of use.
 
 ## Open questions
 
-- What hardware and budget are available? — owner — R-1, R-4, the speed target.
+- What budget is available beyond the existing hardware? — owner — Life after launch.
 - Who is in the household, and do any speak languages other than English? — owner — R-6, Users.
 - Which room is first? — owner — Release.
 - What is the wake word? — owner and household — R-1.
