@@ -96,4 +96,9 @@ The owner runs, monitors and repairs Octavia and pays for its hardware and elect
 
 ## Stories
 
-None yet.
+- Spike: fastest function-calling model under 8 GB VRAM (https://github.com/DaveBben/octavia/issues/1) — blocks the stories below except the last
+- S-1 Turn a named light on or off by voice (https://github.com/DaveBben/octavia/issues/2) — covers R-1, R-2, R-6, R-7, R-8, R-9, R-11
+- S-2 Turn all lights in an area on or off (https://github.com/DaveBben/octavia/issues/3) — covers R-3, R-6, R-7, R-8, R-9, R-11
+- S-3 Ask for the weather (https://github.com/DaveBben/octavia/issues/4) — covers R-5, R-6, R-7, R-8
+- S-4 Ask a general-knowledge question (https://github.com/DaveBben/octavia/issues/5) — covers R-4, R-6, R-7, R-8
+- S-5 Add Octavia to another room (https://github.com/DaveBben/octavia/issues/6) — covers R-10, phase 2
