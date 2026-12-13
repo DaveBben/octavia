@@ -111,14 +111,21 @@ class HomeAssistant:
                 {"type": "subscribe_events", "event_type": "state_changed"},
                 msg_id=sub_id,
             )
-            result = await self._switch(entity_ids, state, events)
+            return await self._switch(entity_ids, state, events)
         finally:
             del self._watchers[sub_id]
-        # Not after a failure: Home Assistant is not answering, and it drops the
-        # subscription with the connection.
-        with contextlib.suppress(HAUnreachable):
-            await self._command({"type": "unsubscribe_events", "subscription": sub_id})
-        return result
+            # Sent, not awaited: Home Assistant may be the one not answering.
+            if self._ws:
+                with contextlib.suppress(websockets.ConnectionClosed):
+                    await self._ws.send(
+                        json.dumps(
+                            {
+                                "id": next(self._ids),
+                                "type": "unsubscribe_events",
+                                "subscription": sub_id,
+                            }
+                        )
+                    )
 
     async def _switch(
         self,
@@ -159,7 +166,9 @@ class HomeAssistant:
                 async with asyncio.timeout(self._switch_timeout_s):
                     # Refused: some lights may still have switched, so keep watching.
                     with contextlib.suppress(_Refused):
-                        await self._command(call)
+                        # No time limit of its own: the watch's 3 s bounds it, and
+                        # Home Assistant answers only once the lights have tried.
+                        await self._command(call, timeout_s=None)
                     while pending:
                         apply(await events.get())
             # What arrived while the call was still running.
@@ -194,7 +203,7 @@ class HomeAssistant:
             self._url,
             proxy=None,
             open_timeout=_CONNECT_TIMEOUT_S,
-            max_size=None,  # get_states of a whole house is over the 1 MiB default
+            max_size=2**26,  # get_states of a whole house is over the 1 MiB default
             close_timeout=0.1,
         ) as ws:
             async with asyncio.timeout(_CONNECT_TIMEOUT_S):
@@ -261,7 +270,11 @@ class HomeAssistant:
 
     # ruff: disable[ANN401]  (the JSON Home Assistant answers with)
     async def _command(
-        self, payload: dict[str, Any], *, msg_id: int | None = None
+        self,
+        payload: dict[str, Any],
+        *,
+        msg_id: int | None = None,
+        timeout_s: float | None = _COMMAND_TIMEOUT_S,
     ) -> Any:
         """Send a command and return its result; HAUnreachable when it cannot be done."""
         ws = self._ws
@@ -274,7 +287,7 @@ class HomeAssistant:
         self._pending[msg_id] = future
         try:
             await ws.send(json.dumps({"id": msg_id, **payload}))
-            async with asyncio.timeout(_COMMAND_TIMEOUT_S):
+            async with asyncio.timeout(timeout_s):
                 reply = await future
         except (websockets.ConnectionClosed, TimeoutError) as error:
             raise HAUnreachable(f"no answer to {payload['type']}") from error
