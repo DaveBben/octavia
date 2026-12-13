@@ -214,8 +214,9 @@ modules = [
 source_paths = ["src/"]
 # mutmut runs the tests inside mutants/, a copy holding only src/ and tests/.
 # A test that reads any other file, such as a config file in the repository
-# root, fails there until that file is named here:
-# also_copy = ["settings.toml"]
+# root, fails there until that file is named here.
+# tests/unit/test_config.py reads octavia.toml.
+also_copy = ["octavia.toml"]
 
 [tool.vulture]
 # vulture_whitelist.py holds the confirmed false positives. Without it the
