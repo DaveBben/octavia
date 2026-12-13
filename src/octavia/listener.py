@@ -87,9 +87,13 @@ class Utterances:
     async def follow_up(self, utterance: Utterance) -> Utterance | None:
         """The request after a bare name: waits up to 5 s for speech to begin.
 
-        Returns the name and the request as one utterance, or None if no one spoke.
+        Returns the name and the request as one utterance, or None if no one spoke or
+        the 15 s cap is already used up. `utterance` must be the last one this
+        iterator returned: the cap counts from its wake hit.
         """
         for _ in range(_FOLLOW_UP_FRAMES):
+            if self._count >= self._cut_at:
+                return None
             read = await self._read()
             if read is None:
                 return None
