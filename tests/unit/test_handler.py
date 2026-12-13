@@ -1105,3 +1105,16 @@ async def test_a_registry_read_while_the_model_thinks_is_not_used_for_that_reque
     assert w.interpreter.asked == [(said, [])]
     assert outcome == "cant_reach_ha"
     assert w.lights.calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("again", ["Octavia. Octavia.", "octavia… Octavia?"])
+async def test_the_name_said_again_after_a_bare_name_says_didnt_catch(
+    again: str,
+) -> None:
+    # The follow-up holds the first name's audio too, so a repeated name reads twice.
+    w = world(["Octavia", again], model={again: [NoRequest()]}, follow_up=utterance(2))
+
+    assert await w.handler.handle(utterance(1)) == "didnt_catch"
+    assert w.interpreter.asked == []
+    assert w.lights.calls == []
