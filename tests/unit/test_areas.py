@@ -203,3 +203,31 @@ def test_every_number_in_a_name_counts(order: tuple[str, str]) -> None:  # AC-19
     names = {"f1": "Floor 2 Bedroom 1", "f2": "Floor 2 Bedroom 2"}
     r = reg([(i, names[i]) for i in order], ["f1", "f2"])
     assert resolve("floor 2 bed room 2", r) == Area("f2", names["f2"])
+
+
+@pytest.mark.parametrize("order", [("b1", "b2"), ("b2", "b1")])
+@pytest.mark.parametrize("heard", ["bedroom 3", "bedroom three"])
+def test_a_number_that_no_area_has_matches_nothing(
+    heard: str, order: tuple[str, str]
+) -> None:
+    names = {"b1": "Bedroom 1", "b2": "Bedroom 2"}  # AC-19 row 4
+    r = reg([(i, names[i]) for i in order], ["b1", "b2"])
+    assert resolve(heard, r) is None
+
+
+def test_a_number_said_does_not_match_an_area_without_one() -> None:  # AC-19 row 4
+    r = reg([("g", "Guest Bedroom"), ("k", "Kitchen")], ["g", "k"])
+    assert resolve("bedroom 2", r) is None
+
+
+# already passing: guards that a number not said never blocks a match
+def test_no_number_said_still_matches_a_numbered_area() -> None:  # AC-19
+    r = reg([("b2", "Bedroom 2"), ("k", "Kitchen")], ["b2", "k"])
+    assert resolve("bed room", r) == Area("b2", "Bedroom 2")
+
+
+def test_a_number_that_differs_from_the_matched_alias_matches_nothing() -> (
+    None
+):  # AC-19 row 4
+    r = reg([("s", "spare"), ("k", "kitchen")], ["s", "k"], {"Room 2": "s"})
+    assert resolve("rum 3", r) is None
