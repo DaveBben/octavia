@@ -1,7 +1,8 @@
 # AGENTS.md
 
-Boundaries: none yet.
-The package reads no store and calls no service.
+Boundaries: the PipeWire mic source and speaker sink (`audio.py`, via sounddevice).
+The mic carries room audio the Raspberry Pi writes; the sink plays WAVs to the Pi.
+The package reads no store and calls no other service yet.
 Name each one here as you add it, with who writes the data it reads.
 
 ## Commands

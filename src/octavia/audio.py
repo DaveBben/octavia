@@ -1,12 +1,14 @@
 """Mic in and sound out, over PipeWire's PulseAudio socket."""
 
+import asyncio
+import wave
 from collections.abc import AsyncIterator
 from pathlib import Path
-from time import monotonic  # noqa: F401
+from time import monotonic
 
 import numpy as np
 import numpy.typing as npt
-import sounddevice as sd  # type: ignore[import-untyped]  # noqa: F401
+import sounddevice as sd
 
 RATE = 16_000
 FRAME_MS = 80
@@ -20,15 +22,44 @@ class AudioIn:
         self._source = source
 
     async def frames(self) -> AsyncIterator[Frame]:
-        return
-        yield
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[Frame] = asyncio.Queue()
+
+        def on_block(
+            block: Frame, _frames: int, _time: object, _status: object
+        ) -> None:
+            # PortAudio calls this on its own thread and reuses `block` afterwards.
+            loop.call_soon_threadsafe(queue.put_nowait, block[:, 0].copy())
+
+        with sd.InputStream(
+            samplerate=RATE,
+            channels=1,
+            dtype="int16",
+            blocksize=FRAME_SAMPLES,
+            device=self._source,
+            callback=on_block,
+        ):
+            while True:
+                yield await queue.get()
 
 
 class Player:
     def __init__(self, sink: str) -> None:
         self._sink = sink
+        # The wake detector reads these to ignore Octavia's own voice.
         self.playing = False
         self.ended_at = float("-inf")
 
     async def play(self, wav: Path) -> None:
-        return
+        with wave.open(str(wav), "rb") as file:
+            rate = file.getframerate()
+            samples = np.frombuffer(file.readframes(file.getnframes()), dtype=np.int16)
+            data = samples.reshape(-1, file.getnchannels())
+        self.playing = True
+        try:
+            await asyncio.to_thread(
+                sd.play, data, rate, device=self._sink, blocking=True
+            )
+        finally:
+            self.playing = False
+            self.ended_at = monotonic()
