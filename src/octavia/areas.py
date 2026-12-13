@@ -13,52 +13,21 @@ from octavia.registry import Area, Registry
 THRESHOLD = 45.0
 
 
-_ONES = [
-    "zero",
-    "one",
-    "two",
-    "three",
-    "four",
-    "five",
-    "six",
-    "seven",
-    "eight",
-    "nine",
-    "ten",
-    "eleven",
-    "twelve",
-    "thirteen",
-    "fourteen",
-    "fifteen",
-    "sixteen",
-    "seventeen",
-    "eighteen",
-    "nineteen",
-]
-_TENS = (
-    "",
-    "",
-    "twenty",
-    "thirty",
-    "forty",
-    "fifty",
-    "sixty",
-    "seventy",
-    "eighty",
-    "ninety",
+_ONES = re.findall(
+    r"\w+",
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen "
+    "fourteen fifteen sixteen seventeen eighteen nineteen",
 )
 
 
 def _spell(digits: str) -> str:
-    n = int(digits)
-    if n < len(_ONES):
-        return _ONES[n]
-    if n < 10 * len(_TENS):
-        return " ".join(
-            w for w in (_TENS[n // 10], _ONES[n % 10] if n % 10 else "") if w
-        )
-    # shortcut: 100 and over are read digit by digit; no area is numbered that high.
-    return " ".join(_ONES[int(d)] for d in digits)
+    # shortcut: 20 and over are read digit by digit ("21" is "two one"), so a spoken
+    # "twenty one" won't match; no area is numbered that high.
+    return (
+        _ONES[int(digits)]
+        if int(digits) < len(_ONES)
+        else " ".join(_ONES[int(d)] for d in digits)
+    )
 
 
 def _sound(text: str) -> str:
