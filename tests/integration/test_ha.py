@@ -103,6 +103,7 @@ class FakeHA:
         self.delays: dict[str, float] = {}  # seconds before the change shows
         self.bystander: str | None = None  # also switched on by any call
         self.drop_on_call = False
+        self.reply_delay = 0.0  # seconds before a service call is answered
         self.commands: list[dict[str, Any]] = []
         self.port = 0
         self._server: Server | None = None
@@ -185,6 +186,10 @@ class FakeHA:
                 await ws.close()
                 return
             await self._call(message)
+            if self.reply_delay:  # the service call is slow to finish
+                task = asyncio.create_task(self._reply_later(ws, message["id"]))
+                self._tasks.add(task)
+                return
         else:
             reply = {"id": message["id"], "type": "result", "success": False}
             reply["error"] = {"code": "unknown_command", "message": kind}
@@ -193,6 +198,12 @@ class FakeHA:
         reply = {"id": message["id"], "type": "result", "success": True}
         reply["result"] = result
         await ws.send(json.dumps(reply))
+
+    async def _reply_later(self, ws: ServerConnection, message_id: int) -> None:
+        await asyncio.sleep(self.reply_delay)
+        reply = {"id": message_id, "type": "result", "success": True, "result": None}
+        with contextlib.suppress(websockets.ConnectionClosed):
+            await ws.send(json.dumps(reply))
 
     async def _call(self, message: dict[str, Any]) -> None:
         assert message["domain"] == "light"
@@ -504,6 +515,21 @@ async def test_a_light_that_answers_late_but_in_time_counts_and_one_past_the_tim
         changed=[SOFA, CEILING, FLOOR_LAMP], already=[], unresponsive=[SHELF]
     )
     assert 0.75 <= time.monotonic() - started < 1.3
+
+
+@pytest.mark.anyio
+async def test_lights_that_changed_while_the_service_call_was_still_running_count_when_the_time_runs_out(
+    fake: FakeHA, connect: Connect
+) -> None:
+    fake.reply_delay = 1.5  # the call answers long after the 0.6 s
+    fake.stuck = {FLOOR_LAMP}
+    ha = await connect(fake.url)
+
+    result = await ha.switch(LIVING_ROOM, "on")
+
+    assert result == SwitchResult(
+        changed=[SOFA, SHELF, CEILING], already=[], unresponsive=[FLOOR_LAMP]
+    )
 
 
 @pytest.mark.anyio
