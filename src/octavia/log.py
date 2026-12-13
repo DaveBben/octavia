@@ -17,7 +17,9 @@ class RequestLog:
     addressed: bool | None  # None: speech to text failed, so the gate never ran
     transcript: str | None = None  # None for a hit the gate rejected
     intents: list[dict[str, object]] = field(default_factory=list)
-    outcome: str | None = None  # the phrase played; None when Octavia stayed silent
+    outcome: str | None = (
+        None  # the phrase chosen; None when silent or the request failed
+    )
     unresponsive: list[str] = field(default_factory=list)
     ms: dict[str, int | None] = field(default_factory=dict)
 

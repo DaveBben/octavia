@@ -130,10 +130,10 @@ class Handler:
     async def handle(self, utt: Utterance) -> Outcome:
         """Act on one utterance, play its one reply, and log it."""
         entry = RequestLog(ts=self.wall(), addressed=None, ms=dict.fromkeys(_STEPS))
-        self._heard(utt, entry)
-        phrase = await self._decide(utt, entry)
-        entry.outcome = phrase.name if phrase else None
         try:
+            self._heard(utt, entry)
+            phrase = await self._decide(utt, entry)
+            entry.outcome = phrase.name if phrase else None
             if phrase is not None:
                 await self.player.play(phrases.wav(phrase, self.phrases_dir))
         finally:
