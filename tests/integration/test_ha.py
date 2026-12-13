@@ -98,7 +98,8 @@ def ordered(registry: Registry) -> tuple[list[Area], list[Light]]:
 class FakeHA:
     """Home Assistant's WebSocket API: auth, the registry lists, states, light services, events.
 
-    Like the real one it refuses a wrong token and a service call aimed at an area.
+    Like the real one it refuses a wrong token. It records every command in
+    `commands`; the `fake` fixture checks the service calls among them.
     """
 
     def __init__(self) -> None:
@@ -248,10 +249,7 @@ class FakeHA:
             await ws.send(json.dumps(reply))
 
     async def _call(self, message: dict[str, Any]) -> None:
-        assert message["domain"] == "light"
         target = {**message.get("service_data", {}), **message.get("target", {})}
-        assert "area_id" not in target
-        assert "device_id" not in target
         ids = target["entity_id"]
         for entity_id in [ids] if isinstance(ids, str) else ids:
             if entity_id in self.stuck or self.states.get(entity_id) == "unavailable":
@@ -273,12 +271,22 @@ class FakeHA:
         return [c for c in self.commands if c["type"] == "call_service"]
 
 
+def assert_only_lights_were_called_by_entity_id(fake: FakeHA) -> None:
+    for call in fake.calls():
+        assert call["domain"] == "light"
+        target = {**call.get("service_data", {}), **call.get("target", {})}
+        assert "area_id" not in target
+        assert "device_id" not in target
+
+
 @pytest.fixture
 async def fake() -> AsyncIterator[FakeHA]:
     ha = FakeHA()
     await ha.start()
     yield ha
     await ha.stop()
+    # Here, not in the fake: an assert in its task only drops the connection.
+    assert_only_lights_were_called_by_entity_id(ha)
 
 
 Connect = Callable[..., Awaitable[HomeAssistant]]
