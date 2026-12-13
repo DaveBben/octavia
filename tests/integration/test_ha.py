@@ -862,7 +862,8 @@ async def test_restarting_home_assistant_raises_unreachable_then_the_client_reco
     assert result == SwitchResult(
         changed=tuple(LIVING_ROOM), already=(), unresponsive=()
     )
-    assert Area("office", "Office") in ha.registry.areas
+    # The client can switch as soon as it is back, before it has read the registry again.
+    await assert_eventually(lambda: Area("office", "Office") in ha.registry.areas)
 
 
 @pytest.mark.anyio
