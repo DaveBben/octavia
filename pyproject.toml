@@ -165,12 +165,16 @@ ignore_missing_imports = true
 #                  Imports exceptions.
 #   ha.py          Home Assistant client: reads the registry, switches lights.
 #                  Imports exceptions, registry.
+#   intent.py      Transcript -> intents, by the language model. Imports exceptions.
+#   rules.py       Plain requests -> intents, without the model. Imports intent,
+#                  registry.
 #
 # Allowed dependencies, and nothing else:
 #   __main__ -> logger, exceptions
 #   <your module> -> logger, exceptions
 #   listener -> wake -> audio
-#   areas, ha -> registry
+#   rules -> intent
+#   areas, ha, rules -> registry
 #
 # Adding an import that crosses a boundary means changing a contract here, not
 # routing around one. Each contract's `name` is the rule in plain English, so
@@ -189,8 +193,8 @@ containers = ["octavia"]
 exhaustive = true
 layers = [
     "__main__",
-    "listener",
-    "wake",
+    "listener | rules",
+    "wake | intent",
     "areas | audio | config | gate | ha | stt",
     "logger",
     "exceptions | registry",
