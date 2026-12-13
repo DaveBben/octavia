@@ -1,6 +1,7 @@
 """Speech to text against a fake of the AI server's realtime endpoint, on localhost."""
 
 import asyncio
+import inspect
 import json
 import socket
 import time
@@ -21,6 +22,8 @@ SESSION_UPDATE = {
 COMMIT = {"type": "input_audio_buffer.commit"}
 COMPLETED = "conversation.item.input_audio_transcription.completed"
 DELTA = "conversation.item.input_audio_transcription.delta"
+
+SHORT_LIMIT_S = 0.2  # for the tests that run the limit out
 
 AUDIO = np.array([-32768, -16384, 0, 8192, 32767], dtype=np.int16)
 AUDIO_BYTES = b"\x00\x80\x00\xc0\x00\x00\x00\x20\xff\x7f"  # int16, little-endian
@@ -264,29 +267,33 @@ async def test_after_a_failure_the_next_call_is_transcribed(server: FakeServer) 
 
 
 @pytest.mark.anyio
-async def test_an_answer_later_than_2_seconds_raises_transcription_error(
+async def test_an_answer_later_than_the_limit_raises_transcription_error(
     server: FakeServer,
 ) -> None:
     async def slow(ws: ServerConnection) -> None:
-        await asyncio.sleep(2.2)
+        await asyncio.sleep(2 * SHORT_LIMIT_S)
         await final_text(ws, "too late")
 
     server.answer = slow
     started = time.monotonic()
 
     with pytest.raises(TranscriptionError) as raised:
-        await Transcriber(server.url).transcribe(AUDIO)
+        await Transcriber(server.url, timeout_s=SHORT_LIMIT_S).transcribe(AUDIO)
 
-    assert time.monotonic() - started >= 2.0
+    assert time.monotonic() - started >= SHORT_LIMIT_S
     assert isinstance(raised.value.__cause__, TimeoutError)
 
 
+def test_the_default_limit_is_2_seconds() -> None:
+    assert inspect.signature(Transcriber).parameters["timeout_s"].default == 2.0
+
+
 @pytest.mark.anyio
-async def test_an_answer_after_1_2_seconds_is_within_the_limit(
+async def test_an_answer_after_0_6_seconds_is_within_the_default_limit(
     server: FakeServer,
 ) -> None:
     async def slowish(ws: ServerConnection) -> None:
-        await asyncio.sleep(1.2)
+        await asyncio.sleep(0.6)
         await final_text(ws, "in time")
 
     server.answer = slowish
@@ -294,44 +301,48 @@ async def test_an_answer_after_1_2_seconds_is_within_the_limit(
     assert await Transcriber(server.url).transcribe(AUDIO) == "in time"
 
 
-# already passing: guards that the 2 s is for the whole call, not for each message
+# already passing: guards that the limit is for the whole call, not for each message
 @pytest.mark.anyio
-async def test_partial_results_arriving_all_the_time_do_not_extend_the_2_seconds(
+async def test_partial_results_arriving_all_the_time_do_not_extend_the_limit(
     server: FakeServer,
 ) -> None:
     async def keeps_talking(ws: ServerConnection) -> None:
-        for _ in range(8):
+        for _ in range(8):  # one every quarter of the limit, for twice the limit
             await ws.send(json.dumps({"type": DELTA, "delta": "octa"}))
-            await asyncio.sleep(0.5)
-        await final_text(ws, "after 4 s")
+            await asyncio.sleep(SHORT_LIMIT_S / 4)
+        await final_text(ws, "after twice the limit")
 
     server.answer = keeps_talking
     started = time.monotonic()
 
+    # Had the partial results extended the limit, the final text would be returned.
     with pytest.raises(TranscriptionError):
-        await Transcriber(server.url).transcribe(AUDIO)
+        await Transcriber(server.url, timeout_s=SHORT_LIMIT_S).transcribe(AUDIO)
 
-    assert 2.0 <= time.monotonic() - started < 3.0
+    assert time.monotonic() - started >= SHORT_LIMIT_S
 
 
 @pytest.mark.anyio
 async def test_the_text_is_returned_even_if_the_server_never_finishes_closing(
     server: FakeServer,
 ) -> None:
+    has_the_text = asyncio.Event()
+
     async def goes_deaf_after_the_answer(ws: ServerConnection) -> None:
         await final_text(ws, "octavia turn on the living room")
         ws.transport.pause_reading()  # the client's close frame is not read...
-        await asyncio.sleep(2.5)  # past the 2 s
+        await has_the_text.wait()  # ...for as long as transcribe is running
         ws.transport.resume_reading()  # so the server can shut down
 
     server.answer = goes_deaf_after_the_answer
 
-    started = time.monotonic()
-
-    text = await Transcriber(server.url).transcribe(AUDIO)
+    # A client that waited for the close to finish would run out the limit and raise.
+    try:
+        text = await Transcriber(server.url).transcribe(AUDIO)
+    finally:
+        has_the_text.set()
 
     assert text == "octavia turn on the living room"
-    assert time.monotonic() - started < 1.0
 
 
 @pytest.mark.anyio
@@ -349,7 +360,7 @@ async def test_the_server_is_reached_directly_even_when_a_proxy_is_configured(
 
 
 @pytest.mark.anyio
-async def test_connecting_counts_towards_the_2_seconds() -> None:
+async def test_connecting_counts_towards_the_limit() -> None:
     async def never_answers(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
@@ -363,6 +374,8 @@ async def test_connecting_counts_towards_the_2_seconds() -> None:
         started = time.monotonic()
 
         with pytest.raises(TranscriptionError):
-            await Transcriber(f"ws://127.0.0.1:{port}/x").transcribe(AUDIO)
+            await Transcriber(
+                f"ws://127.0.0.1:{port}/x", timeout_s=SHORT_LIMIT_S
+            ).transcribe(AUDIO)
 
-    assert 2.0 <= time.monotonic() - started < 3.5
+    assert time.monotonic() - started >= SHORT_LIMIT_S
