@@ -187,17 +187,33 @@ async def test_a_late_wake_hit_does_not_wait_another_500_ms(clock: FakeClock) ->
 async def test_one_wake_word_gives_one_utterance_when_the_detector_keeps_firing(
     clock: FakeClock,
 ) -> None:
-    # openWakeWord's score stays high for a few frames after the name. Hits at
-    # 47 and 48 come after the utterance ended at 46; they are the same name.
-    # A real name much later (110) is a new utterance.
+    # openWakeWord's score stays above the threshold for several frames after
+    # the name, here to frame 50, past the end of the utterance at 46. That is
+    # one name. A name after the score has dropped (110) is a new utterance.
     speech = spans(range(20, 40), range(100, 111))
-    heard, _ = stream(130, speech, [39, 47, 48, 110], clock)
+    heard, _ = stream(130, speech, [*range(39, 51), 110], clock)
 
     found = await collect(heard)
 
     assert [numbers(u.audio) for u in found] == [
         list(range(20, 40)),
         list(range(100, 111)),
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_name_said_while_the_first_request_is_still_being_handled_is_heard(
+    clock: FakeClock,
+) -> None:
+    # The first ends at 27; the second adult says the name again at 38.
+    speech = spans(range(10, 21), range(32, 51))
+    heard, _ = stream(80, speech, [12, 38], clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [
+        list(range(10, 21)),
+        list(range(32, 51)),
     ]
 
 
