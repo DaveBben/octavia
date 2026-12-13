@@ -33,6 +33,7 @@ CEILING, SOFA, FLOOR_LAMP, SHELF = (
 # Unsorted on purpose: results must follow the order asked.
 LIVING_ROOM = [SOFA, SHELF, CEILING, FLOOR_LAMP]
 COUNTER = "light.counter"
+YAML_LAMP = "light.yaml_lamp"  # defined in YAML: no unique_id, so no registry entry
 
 AREAS: list[dict[str, Any]] = [
     {"area_id": "living_room", "name": "Living Room", "aliases": ["lounge"]},
@@ -81,6 +82,7 @@ def living_room_registry() -> Registry:
             Light(COUNTER, "kitchen"),
             Light("light.porch", None),
             Light("light.hall", None),
+            Light(YAML_LAMP, None),
         ],
     )
 
@@ -111,6 +113,7 @@ class FakeHA:
             COUNTER: "off",
             "light.porch": "off",
             "light.hall": "off",
+            YAML_LAMP: "off",  # in the state machine, not in the entity registry
         }
         self.stuck: set[str] = set()  # takes the call, never changes
         self.dies: set[str] = set()  # goes unavailable on the call
@@ -418,6 +421,32 @@ async def test_the_registry_is_read_again_on_its_own_when_no_event_comes(
     await assert_eventually(lambda: Area("office", "Office") in ha.registry.areas)
 
 
+@pytest.mark.anyio
+async def test_a_light_that_only_the_state_machine_knows_joins_the_registry_with_no_area(
+    fake: FakeHA, connect: Connect
+) -> None:
+    ha = await connect(fake.url, refresh_interval_s=0.1)
+    fake.states["light.late_yaml"] = "on"  # no registry event for a YAML light
+
+    await assert_eventually(
+        lambda: Light("light.late_yaml", None) in ha.registry.lights
+    )
+
+    assert ha.registry.lights.count(Light("light.late_yaml", None)) == 1
+
+
+@pytest.mark.anyio
+async def test_a_registered_light_is_not_listed_twice_for_having_a_state(
+    fake: FakeHA, connect: Connect
+) -> None:
+    ha = await connect(fake.url)
+
+    entity_ids = [light.entity_id for light in ha.registry.lights]
+
+    assert sorted(entity_ids) == sorted(set(entity_ids))
+    assert Light(CEILING, "living_room") in ha.registry.lights
+
+
 # --- AC-10: lights that don't respond ---------------------------------------
 
 
@@ -640,8 +669,8 @@ async def test_losing_the_connection_while_a_light_is_still_pending_raises_unrea
 async def test_a_home_assistant_that_stops_answering_after_connecting_is_given_up_on(
     fake: FakeHA, connect: Connect
 ) -> None:
-    fake.ignore = {"get_states"}
     ha = await connect(fake.url)
+    fake.ignore = {"get_states"}  # the registry read needs it too, so after connecting
     started = time.monotonic()
 
     with pytest.raises(HAUnreachableError):
