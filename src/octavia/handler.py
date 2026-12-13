@@ -132,6 +132,8 @@ class Handler:
             except Exception:
                 # Only the request in flight is lost, never the ones after it.
                 logger.exception("the request failed")
+            finally:
+                queue.task_done()
 
     async def handle(self, utt: Utterance) -> Outcome:
         """Act on one utterance, play its one reply, and log it."""
