@@ -138,7 +138,9 @@ async def test_it_returns_the_final_transcript_not_a_partial_one(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("completed", [COMPLETED, "transcription.completed"])
+@pytest.mark.parametrize(
+    "completed", [COMPLETED, "transcription.completed", "anything.else.completed"]
+)
 async def test_any_event_type_ending_in_completed_carries_the_final_text(
     server: FakeServer, completed: str
 ) -> None:
@@ -319,10 +321,12 @@ async def test_the_text_is_returned_even_if_the_server_never_finishes_closing(
 
     server.answer = goes_deaf_after_the_answer
 
-    assert (
-        await Transcriber(server.url).transcribe(AUDIO)
-        == "octavia turn on the living room"
-    )
+    started = time.monotonic()
+
+    text = await Transcriber(server.url).transcribe(AUDIO)
+
+    assert text == "octavia turn on the living room"
+    assert time.monotonic() - started < 1.0
 
 
 @pytest.mark.anyio
