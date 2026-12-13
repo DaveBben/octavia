@@ -146,6 +146,10 @@ enable_error_code = [
 #   logger.py      Logging configuration and the JSON formatter. Imports nothing
 #                  first-party.
 #   exceptions.py  The hierarchy rooted at OctaviaError. Types only.
+#   registry.py    Area and Light types; imports nothing first-party.
+#   areas.py       Spoken name -> area. Imports registry.
+#   gate.py        The "octavia" word check. Imports nothing first-party.
+#   config.py      Loads octavia.toml. Imports nothing first-party.
 #
 # Allowed dependencies, and nothing else:
 #   __main__ -> logger, exceptions

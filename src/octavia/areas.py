@@ -3,8 +3,10 @@ from rapidfuzz import fuzz
 
 from octavia.registry import Area, Registry
 
-# Between the weakest spec case that must match ("kitchen" -> "kitchen island", 50)
-# and the strongest that must not ("attic" -> "kitchen", 33).
+# jellyfish has no Double Metaphone, so this uses its single metaphone (enough for
+# English room names). Between the weakest spec case that must match ("kitchen" ->
+# "kitchen island", 50) and the strongest spec case that must not ("attic" -> "kitchen", 33).
+# Not tuned on the household's real area names yet.
 THRESHOLD = 45.0
 
 

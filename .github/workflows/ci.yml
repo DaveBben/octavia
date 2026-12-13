@@ -64,8 +64,7 @@ jobs:
       # Run every version to completion so a floor-only break is visible.
       fail-fast: false
       matrix:
-        # The support floor (requires-python), the dev version (.python-version)
-        # and the newest release.
+        # The spec (D5) fixes Python 3.12, and requires-python allows only that.
         python-version: ["3.12"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

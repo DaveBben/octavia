@@ -1,6 +1,6 @@
 import os
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -16,7 +16,7 @@ class Config:
     wake_threshold: float
     switch_timeout_s: float
     log_dir: Path
-    ha_token: str
+    ha_token: str = field(repr=False)
 
 
 def load(path: Path) -> Config:
