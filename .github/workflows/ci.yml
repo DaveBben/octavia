@@ -78,6 +78,9 @@ jobs:
 
       - run: uv sync --locked
 
+      # sounddevice needs the PortAudio library at import time.
+      - run: sudo apt-get update && sudo apt-get install -y libportaudio2
+
       # HYPOTHESIS_PROFILE=ci: the thorough profile in tests/conftest.py.
       - run: uv run pytest --cov
         env:
