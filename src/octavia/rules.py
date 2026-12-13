@@ -76,7 +76,10 @@ def parse(transcript: str, registry: Registry) -> list[Intent] | None:
     text = _clean(transcript)
     if (one := _clause(text, names)) is not None:
         return [SwitchAreas([one[1]], one[0])]
-    return _several(text.split(" and "), names) if " and " in text else None
+    # An area named with "and" makes a list of areas ambiguous: the model decides.
+    if " and " not in text or any(" and " in name for name in names):
+        return None
+    return _several(text.split(" and "), names)
 
 
 def _several(pieces: list[str], names: set[str]) -> list[Intent] | None:

@@ -191,7 +191,9 @@ async def interpret(
         word = (message.get("content") or "").strip().strip(".").upper()
         return [_WORDS[word]]
     except Exception as error:
-        raise ModelUnavailable("the model failed or ran out of time") from error
+        raise ModelUnavailable(
+            f"the model failed or ran out of time: {error!r}"
+        ) from error
 
 
 def _switch(call: dict[str, Any]) -> SwitchAreas:
