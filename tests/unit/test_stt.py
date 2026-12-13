@@ -248,9 +248,12 @@ async def test_an_answer_after_1_2_seconds_is_within_the_limit(
 @pytest.mark.anyio
 async def test_connecting_counts_towards_the_2_seconds() -> None:
     async def never_answers(
-        _reader: asyncio.StreamReader, _writer: asyncio.StreamWriter
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        await asyncio.sleep(5)
+        await (
+            reader.read()
+        )  # takes the opening request, then waits for the client to give up
+        writer.close()
 
     async with await asyncio.start_server(never_answers, "127.0.0.1", 0) as stuck:
         port = stuck.sockets[0].getsockname()[1]
