@@ -98,3 +98,15 @@ def test_lights_of_other_areas_do_not_make_an_area_switchable() -> None:  # AC-9
         lights=[Light("light.hall", None), Light("light.lr1", "lr")],
     )
     assert resolve("bathroom", r) is None
+
+
+def test_exact_name_wins_over_a_same_sounding_name_listed_first() -> (
+    None
+):  # AC-19 row 1
+    r = reg([("haul", "haul"), ("hall", "hall")], ["haul", "hall"])
+    assert resolve("hall", r) == Area("hall", "hall")
+
+
+def test_nearest_is_by_sound_not_spelling() -> None:  # AC-19
+    r = reg([("lr", "living room"), ("p", "patio")], ["lr", "p"])
+    assert resolve("porch", r) == Area("p", "patio")
