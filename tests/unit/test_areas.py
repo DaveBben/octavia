@@ -173,3 +173,18 @@ def test_digit_in_an_alias_counts_too() -> None:  # AC-19
         {"Room 2": "g2", "Room 1": "g1"},
     )
     assert resolve("rum 2", r) == Area("g2", "spare", ("Room 2",))
+
+
+@pytest.mark.parametrize(
+    ("heard", "want"), [("bed room 21", "b21"), ("bed room 105", "b105")]
+)
+def test_larger_numbers_tell_areas_apart(heard: str, want: str) -> None:  # AC-19
+    names = {
+        "b12": "Bedroom 12",
+        "b31": "Bedroom 31",
+        "b21": "Bedroom 21",
+        "b150": "Bedroom 150",
+        "b105": "Bedroom 105",
+    }
+    r = reg(list(names.items()), list(names))
+    assert resolve(heard, r) == Area(want, names[want])
