@@ -36,9 +36,9 @@ class _RefusedError(HAUnreachableError):
 
 @dataclass(frozen=True)
 class SwitchResult:
-    changed: list[str]  # reached the asked state while we watched
-    already: list[str]  # were in it before
-    unresponsive: list[str]  # unavailable, or not in it when the time ran out
+    changed: tuple[str, ...]  # reached the asked state while we watched
+    already: tuple[str, ...]  # were in it before
+    unresponsive: tuple[str, ...]  # unavailable, or not in it when the time ran out
 
 
 class HomeAssistant:
@@ -167,11 +167,11 @@ class HomeAssistant:
             while not events.empty():
                 apply(events.get_nowait())
         return SwitchResult(
-            changed=[e for e in entity_ids if e in changed],
-            already=[e for e in entity_ids if e in already],
-            unresponsive=[
+            changed=tuple(e for e in entity_ids if e in changed),
+            already=tuple(e for e in entity_ids if e in already),
+            unresponsive=tuple(
                 e for e in entity_ids if e not in changed and e not in already
-            ],
+            ),
         )
 
     async def _keep_connected(self) -> None:
@@ -248,24 +248,24 @@ class HomeAssistant:
         device_area = {d["id"]: d["area_id"] for d in devices}
         # Lights defined in YAML have no registry entry: they are in no area.
         registered = {e["entity_id"] for e in entities}
-        yaml_lights = [
+        yaml_lights = tuple(
             Light(s["entity_id"], None)
             for s in states
             if s["entity_id"].startswith("light.") and s["entity_id"] not in registered
-        ]
+        )
         self._registry = Registry(
-            areas=[
+            areas=tuple(
                 Area(a["area_id"], a["name"], tuple(a.get("aliases", ())))
                 for a in areas
-            ],
-            lights=[
+            ),
+            lights=tuple(
                 Light(
                     e["entity_id"],
                     e.get("area_id") or device_area.get(e.get("device_id")),
                 )
                 for e in entities
                 if e["entity_id"].startswith("light.") and not e.get("disabled_by")
-            ]
+            )
             + yaml_lights,
         )
 

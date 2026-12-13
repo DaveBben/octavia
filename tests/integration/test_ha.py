@@ -70,11 +70,11 @@ ENTITIES: list[dict[str, Any]] = [
 
 def living_room_registry() -> Registry:
     return Registry(
-        areas=[
+        areas=(
             Area("living_room", "Living Room", ("lounge",)),
             Area("kitchen", "Kitchen"),
-        ],
-        lights=[
+        ),
+        lights=(
             Light(CEILING, "living_room"),
             Light(SOFA, "living_room"),
             Light(FLOOR_LAMP, "living_room"),
@@ -83,7 +83,7 @@ def living_room_registry() -> Registry:
             Light("light.porch", None),
             Light("light.hall", None),
             Light(YAML_LAMP, None),
-        ],
+        ),
     )
 
 
@@ -458,7 +458,9 @@ async def test_all_four_lights_turn_on_with_one_explicit_entity_id_call(
 
     result = await ha.switch(LIVING_ROOM, "on")
 
-    assert result == SwitchResult(changed=LIVING_ROOM, already=[], unresponsive=[])
+    assert result == SwitchResult(
+        changed=tuple(LIVING_ROOM), already=(), unresponsive=()
+    )
     assert [fake.states[e] for e in LIVING_ROOM] == ["on"] * 4
     assert fake.states[COUNTER] == "off"
     [call] = fake.calls()
@@ -475,7 +477,9 @@ async def test_all_four_lights_turn_off_with_turn_off(
 
     result = await ha.switch(LIVING_ROOM, "off")
 
-    assert result == SwitchResult(changed=LIVING_ROOM, already=[], unresponsive=[])
+    assert result == SwitchResult(
+        changed=tuple(LIVING_ROOM), already=(), unresponsive=()
+    )
     assert [fake.states[e] for e in LIVING_ROOM] == ["off"] * 4
     [call] = fake.calls()
     assert (call["domain"], call["service"]) == ("light", "turn_off")
@@ -491,7 +495,7 @@ async def test_two_lights_already_on_are_already_and_the_other_two_changed(
     result = await ha.switch(LIVING_ROOM, "on")
 
     assert result == SwitchResult(
-        changed=[SHELF, FLOOR_LAMP], already=[SOFA, CEILING], unresponsive=[]
+        changed=(SHELF, FLOOR_LAMP), already=(SOFA, CEILING), unresponsive=()
     )
     assert [fake.states[e] for e in LIVING_ROOM] == ["on"] * 4
 
@@ -504,7 +508,9 @@ async def test_lights_all_in_the_asked_state_are_all_already(
 
     result = await ha.switch(LIVING_ROOM, "off")
 
-    assert result == SwitchResult(changed=[], already=LIVING_ROOM, unresponsive=[])
+    assert result == SwitchResult(
+        changed=(), already=tuple(LIVING_ROOM), unresponsive=()
+    )
     assert [fake.states[e] for e in LIVING_ROOM] == ["off"] * 4
 
 
@@ -518,7 +524,7 @@ async def test_an_unplugged_floor_lamp_is_unresponsive_and_the_other_three_turn_
     result = await ha.switch(LIVING_ROOM, "on")
 
     assert result == SwitchResult(
-        changed=[SOFA, SHELF, CEILING], already=[], unresponsive=[FLOOR_LAMP]
+        changed=(SOFA, SHELF, CEILING), already=(), unresponsive=(FLOOR_LAMP,)
     )
     assert fake.states[FLOOR_LAMP] == "unavailable"
     assert [fake.states[e] for e in (SOFA, SHELF, CEILING)] == ["on"] * 3
@@ -534,7 +540,7 @@ async def test_a_light_that_goes_unavailable_on_the_call_is_unresponsive(
     result = await ha.switch(LIVING_ROOM, "on")
 
     assert result == SwitchResult(
-        changed=[SOFA, CEILING, FLOOR_LAMP], already=[], unresponsive=[SHELF]
+        changed=(SOFA, CEILING, FLOOR_LAMP), already=(), unresponsive=(SHELF,)
     )
 
 
@@ -549,7 +555,7 @@ async def test_a_light_that_takes_the_call_but_never_changes_is_unresponsive_aft
     result = await ha.switch(LIVING_ROOM, "on")
 
     assert result == SwitchResult(
-        changed=[SOFA, SHELF, CEILING], already=[], unresponsive=[FLOOR_LAMP]
+        changed=(SOFA, SHELF, CEILING), already=(), unresponsive=(FLOOR_LAMP,)
     )
     assert (
         SWITCH_TIMEOUT_S - 0.05 <= time.monotonic() - started < SWITCH_TIMEOUT_S + 0.5
@@ -565,7 +571,9 @@ async def test_all_four_unresponsive_means_none_changed(
 
     result = await ha.switch(LIVING_ROOM, "on")
 
-    assert result == SwitchResult(changed=[], already=[], unresponsive=LIVING_ROOM)
+    assert result == SwitchResult(
+        changed=(), already=(), unresponsive=tuple(LIVING_ROOM)
+    )
     assert [fake.states[e] for e in LIVING_ROOM] == ["off"] * 4
 
 
@@ -580,7 +588,7 @@ async def test_a_light_that_answers_late_but_in_time_counts_and_one_past_the_tim
     result = await ha.switch(LIVING_ROOM, "on")
 
     assert result == SwitchResult(
-        changed=[SOFA, CEILING, FLOOR_LAMP], already=[], unresponsive=[SHELF]
+        changed=(SOFA, CEILING, FLOOR_LAMP), already=(), unresponsive=(SHELF,)
     )
     assert 0.75 <= time.monotonic() - started < 1.3
 
@@ -597,7 +605,7 @@ async def test_lights_that_changed_while_the_service_call_was_still_running_coun
     result = await ha.switch(LIVING_ROOM, "on")
 
     assert result == SwitchResult(
-        changed=[SOFA, SHELF, CEILING], already=[], unresponsive=[FLOOR_LAMP]
+        changed=(SOFA, SHELF, CEILING), already=(), unresponsive=(FLOOR_LAMP,)
     )
     assert time.monotonic() - started < SWITCH_TIMEOUT_S + 0.5  # not the reply's 1.5 s
 
@@ -614,7 +622,7 @@ async def test_a_call_home_assistant_refuses_after_switching_three_lights_still_
     result = await ha.switch(LIVING_ROOM, "on")
 
     assert result == SwitchResult(
-        changed=[SOFA, SHELF, CEILING], already=[], unresponsive=[FLOOR_LAMP]
+        changed=(SOFA, SHELF, CEILING), already=(), unresponsive=(FLOOR_LAMP,)
     )
 
 
@@ -627,7 +635,9 @@ async def test_a_house_full_of_states_does_not_break_the_connection(
 
     result = await ha.switch(LIVING_ROOM, "on")
 
-    assert result == SwitchResult(changed=LIVING_ROOM, already=[], unresponsive=[])
+    assert result == SwitchResult(
+        changed=tuple(LIVING_ROOM), already=(), unresponsive=()
+    )
 
 
 @pytest.mark.anyio
@@ -644,7 +654,7 @@ async def test_the_living_room_lights_of_the_registry_all_switch_and_a_disabled_
     result = await ha.switch(in_room, "on")
 
     assert sorted(in_room) == sorted(LIVING_ROOM)
-    assert result.unresponsive == []
+    assert result.unresponsive == ()
     assert sorted(result.changed) == sorted(LIVING_ROOM)
 
 
@@ -710,7 +720,7 @@ async def test_a_service_call_answered_after_two_seconds_still_counts_the_lights
     result = await ha.switch(LIVING_ROOM, "on")
 
     assert result == SwitchResult(
-        changed=[SOFA, SHELF, CEILING], already=[], unresponsive=[FLOOR_LAMP]
+        changed=(SOFA, SHELF, CEILING), already=(), unresponsive=(FLOOR_LAMP,)
     )
 
 
@@ -744,7 +754,9 @@ async def test_a_light_outside_the_request_that_changes_meanwhile_is_not_in_the_
 
     result = await ha.switch(LIVING_ROOM, "on")
 
-    assert result == SwitchResult(changed=LIVING_ROOM, already=[], unresponsive=[])
+    assert result == SwitchResult(
+        changed=tuple(LIVING_ROOM), already=(), unresponsive=()
+    )
 
 
 @pytest.mark.anyio
@@ -775,9 +787,9 @@ async def test_a_second_switch_after_the_first_reports_its_own_lights(
     first = await ha.switch([SOFA, CEILING], "on")
     second = await ha.switch([CEILING, FLOOR_LAMP], "off")
 
-    assert first == SwitchResult(changed=[SOFA, CEILING], already=[], unresponsive=[])
+    assert first == SwitchResult(changed=(SOFA, CEILING), already=(), unresponsive=())
     assert second == SwitchResult(
-        changed=[CEILING], already=[FLOOR_LAMP], unresponsive=[]
+        changed=(CEILING,), already=(FLOOR_LAMP,), unresponsive=()
     )
     assert fake.states[SOFA] == "on"
 
@@ -822,7 +834,9 @@ async def test_restarting_home_assistant_raises_unreachable_then_the_client_reco
     await fake.start()
     result = await switch_once_back(ha, LIVING_ROOM, "on")
 
-    assert result == SwitchResult(changed=LIVING_ROOM, already=[], unresponsive=[])
+    assert result == SwitchResult(
+        changed=tuple(LIVING_ROOM), already=(), unresponsive=()
+    )
     assert Area("office", "Office") in ha.registry.areas
 
 
