@@ -62,7 +62,7 @@ class Utterances:
         self._wake = wake
         self._vad = vad
         self._ring: deque[_Slot] = deque(maxlen=_RING_FRAMES)
-        self._hot = False  # the detector fired on the last frame
+        self._quiet = _SILENCE_FRAMES  # frames since the detector last fired
 
     def __aiter__(self) -> Self:
         return self
@@ -96,9 +96,10 @@ class Utterances:
         frame = await anext(self._frames, None)
         if frame is None:
             return None
-        # openWakeWord keeps scoring high for frames after a name: that is one name.
+        # The score stays high, or dips and rises, for frames after a name: one name.
         hot = self._wake.feed(frame)
-        woke, self._hot = hot and not self._hot, hot
+        woke = hot and self._quiet >= _SILENCE_FRAMES
+        self._quiet = 0 if hot else self._quiet + 1
         return _Slot(frame, self._vad(frame), monotonic()), woke
 
     async def _until_silence(self, heard: list[_Slot], detected_at: float) -> Utterance:
