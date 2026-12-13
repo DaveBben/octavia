@@ -5,12 +5,22 @@ rules:
     paths:
       include:
         - "src/**"
-    pattern: |
-      try:
-          ...
-      except Exception as $E:
-          ...
-          raise $ERR(...) from $E
+    patterns:
+      - pattern: |
+          try:
+              ...
+          except Exception as $E:
+              ...
+              raise $ERR(...) from $E
+      # A handler above that passes its errors on unchanged is the second fix
+      # the message offers.
+      - pattern-not: |
+          try:
+              ...
+          except $OWN:
+              raise
+          except Exception as $E:
+              ...
     message: >-
       `except Exception` here also catches this package's own errors raised
       inside the try, and wraps them a second time. Name the exceptions the
