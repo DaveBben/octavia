@@ -1,0 +1,46 @@
+from pathlib import Path
+
+import pytest
+
+from octavia.config import load
+
+EXAMPLE = Path(__file__).parents[2] / "octavia.toml"
+
+
+def test_example_file_loads_with_the_specs_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OCTAVIA_HA_TOKEN", "tok-1")
+    c = load(EXAMPLE)
+    assert c.ha_url == "ws://homeassistant.local:8123/api/websocket"
+    assert c.notify_service == "notify.mobile_app_daves_phone"
+    assert c.speaker_area_id == "living_room"
+    assert c.llm_url == "http://llama-swap:8080/v1"
+    assert c.model == "qwen3-4b"
+    assert c.audio_source == "octavia-mic"
+    assert c.audio_sink == "octavia-speaker"
+    assert c.wake_threshold == 0.5
+    assert c.switch_timeout_s == 3.0
+    assert c.log_dir == Path("/var/lib/octavia/log")
+    assert c.ha_token == "tok-1"
+
+
+def test_values_come_from_the_file_and_token_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTAVIA_HA_TOKEN", "s3cret")
+    f = tmp_path / "o.toml"
+    f.write_text(
+        'ha_url = "ws://h:1/ws"\nnotify_service = "notify.x"\nspeaker_area_id = "den"\n'
+        'llm_url = "http://l/v1"\nmodel = "m"\naudio_source = "src"\naudio_sink = "snk"\n'
+        'wake_threshold = 0.7\nswitch_timeout_s = 2.5\nlog_dir = "/var/l"\n'
+    )
+    c = load(f)
+    assert (c.ha_url, c.speaker_area_id, c.wake_threshold, c.switch_timeout_s) == (
+        "ws://h:1/ws",
+        "den",
+        0.7,
+        2.5,
+    )
+    assert c.log_dir == Path("/var/l")
+    assert c.ha_token == "s3cret"

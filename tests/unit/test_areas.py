@@ -1,0 +1,100 @@
+from octavia.areas import resolve
+from octavia.registry import Area, Light, Registry
+
+
+def reg(
+    areas: list[tuple[str, str]], lit: list[str], aliases: dict[str, str] | None = None
+) -> Registry:
+    """areas: (area_id, name); lit: ids of areas that have a light; aliases: alias -> area_id."""
+    by_id = {
+        i: tuple(a for a, t in (aliases or {}).items() if t == i) for i, _ in areas
+    }
+    return Registry(
+        areas=[Area(i, n, by_id[i]) for i, n in areas],
+        lights=[Light(f"light.{i}_lamp", i) for i in lit],
+    )
+
+
+def test_exact_name_wins_over_longer_name_listed_first() -> None:  # AC-19 row 1
+    r = reg(
+        [("ki", "kitchen island"), ("k", "kitchen"), ("lr", "living room")],
+        ["ki", "k", "lr"],
+    )
+    assert resolve("kitchen", r) == Area("k", "kitchen")
+
+
+def test_nearest_sounding_picks_kitchen_island_when_only_it_exists() -> (
+    None
+):  # AC-19 row 2
+    r = reg([("lr", "living room"), ("ki", "kitchen island")], ["lr", "ki"])
+    assert resolve("kitchen", r) == Area("ki", "kitchen island")
+
+
+def test_garage_goes_to_garden_when_there_is_no_garage() -> None:  # AC-19 row 3
+    r = reg(
+        [("lr", "living room"), ("g", "garden"), ("k", "kitchen")], ["lr", "g", "k"]
+    )
+    assert resolve("garage", r) == Area("g", "garden")
+
+
+def test_nearest_sounding_hallway_for_hall() -> None:  # AC-19, other values
+    r = reg([("k", "kitchen"), ("hw", "hallway"), ("b", "bedroom")], ["k", "hw", "b"])
+    assert resolve("hall", r) == Area("hw", "hallway")
+
+
+def test_exact_match_ignores_case() -> None:  # AC-19 row 1
+    r = reg([("lr", "Living Room"), ("k", "Kitchen")], ["lr", "k"])
+    assert resolve("living room", r) == Area("lr", "Living Room")
+
+
+def test_alias_matches_exactly_though_it_sounds_nothing_like_the_name() -> (
+    None
+):  # AC-19 row 1
+    r = reg([("k", "kitchen"), ("lr", "living room")], ["k", "lr"], {"lounge": "lr"})
+    assert resolve("lounge", r) == Area("lr", "living room", ("lounge",))
+
+
+# already passing: guards the stub-equal None; mutated in the code step
+def test_attic_matches_nothing_among_living_room_and_kitchen() -> None:  # AC-9 row 1
+    r = reg([("lr", "living room"), ("k", "kitchen")], ["lr", "k"])
+    assert resolve("attic", r) is None
+
+
+# already passing: guards the stub-equal None; mutated in the code step
+def test_other_unknown_name_matches_nothing() -> None:  # AC-9 row 1, other values
+    r = reg([("b", "bedroom"), ("o", "office")], ["b", "o"])
+    assert resolve("basement", r) is None
+
+
+# already passing: guards the stub-equal None; mutated in the code step
+def test_empty_registry_matches_nothing() -> None:  # AC-9
+    assert resolve("kitchen", Registry()) is None
+
+
+# already passing: guards the stub-equal None; mutated in the code step
+def test_area_with_no_lights_does_not_resolve() -> None:  # AC-9 row 2
+    r = reg([("lr", "living room"), ("bath", "bathroom")], ["lr"])
+    assert resolve("bathroom", r) is None
+
+
+# already passing: guards the stub-equal None; mutated in the code step
+def test_exact_area_with_no_lights_does_not_fall_to_a_similar_sounding_one() -> (
+    None
+):  # AC-9 row 2
+    r = reg([("bed", "bedroom"), ("bath", "bathroom")], ["bed"])
+    assert resolve("bathroom", r) is None
+
+
+# already passing: guards the stub-equal None; mutated in the code step
+def test_nearest_sounding_area_with_no_lights_gives_none() -> None:  # AC-9 + AC-19
+    r = reg([("lr", "living room"), ("g", "garden")], ["lr"])
+    assert resolve("garage", r) is None
+
+
+# already passing: guards the stub-equal None; mutated in the code step
+def test_lights_of_other_areas_do_not_make_an_area_switchable() -> None:  # AC-9 row 2
+    r = Registry(
+        areas=[Area("bath", "bathroom"), Area("lr", "living room")],
+        lights=[Light("light.hall", None), Light("light.lr1", "lr")],
+    )
+    assert resolve("bathroom", r) is None

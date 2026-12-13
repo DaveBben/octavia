@@ -1,0 +1,10 @@
+ha_url = "ws://homeassistant.local:8123/api/websocket"
+notify_service = "notify.mobile_app_daves_phone"
+speaker_area_id = "living_room"
+llm_url = "http://llama-swap:8080/v1"
+model = "qwen3-4b"
+audio_source = "octavia-mic"
+audio_sink = "octavia-speaker"
+wake_threshold = 0.5
+switch_timeout_s = 3.0
+log_dir = "/var/lib/octavia/log"
