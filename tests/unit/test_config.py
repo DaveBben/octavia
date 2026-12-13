@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from octavia.config import load
+from octavia.config import Config, load
 
 EXAMPLE = Path(__file__).parents[2] / "octavia.toml"
 
@@ -36,11 +36,16 @@ def test_values_come_from_the_file_and_token_from_the_environment(
         'wake_threshold = 0.7\nswitch_timeout_s = 2.5\nlog_dir = "/var/l"\n'
     )
     c = load(f)
-    assert (c.ha_url, c.speaker_area_id, c.wake_threshold, c.switch_timeout_s) == (
-        "ws://h:1/ws",
-        "den",
-        0.7,
-        2.5,
+    assert c == Config(
+        ha_url="ws://h:1/ws",
+        notify_service="notify.x",
+        speaker_area_id="den",
+        llm_url="http://l/v1",
+        model="m",
+        audio_source="src",
+        audio_sink="snk",
+        wake_threshold=0.7,
+        switch_timeout_s=2.5,
+        log_dir=Path("/var/l"),
+        ha_token="s3cret",
     )
-    assert c.log_dir == Path("/var/l")
-    assert c.ha_token == "s3cret"

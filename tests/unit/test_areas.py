@@ -63,7 +63,7 @@ def test_attic_matches_nothing_among_living_room_and_kitchen() -> None:  # AC-9 
 # already passing: guards the stub-equal None; mutated in the code step
 def test_other_unknown_name_matches_nothing() -> None:  # AC-9 row 1, other values
     r = reg([("b", "bedroom"), ("o", "office")], ["b", "o"])
-    assert resolve("basement", r) is None
+    assert resolve("loft", r) is None
 
 
 # already passing: guards the stub-equal None; mutated in the code step
@@ -110,3 +110,22 @@ def test_exact_name_wins_over_a_same_sounding_name_listed_first() -> (
 def test_nearest_is_by_sound_not_spelling() -> None:  # AC-19
     r = reg([("lr", "living room"), ("p", "patio")], ["lr", "p"])
     assert resolve("porch", r) == Area("p", "patio")
+
+
+def test_exact_name_wins_over_a_same_sounding_name_listed_after() -> (
+    None
+):  # AC-19 row 1
+    r = reg([("hall", "hall"), ("haul", "haul")], ["hall", "haul"])
+    assert resolve("hall", r) == Area("hall", "hall")
+
+
+def test_exact_match_ignores_case_against_a_same_sounding_name() -> None:  # AC-19 row 1
+    r = reg([("haul", "Haul"), ("hall", "Hall")], ["haul", "hall"])
+    assert resolve("hall", r) == Area("hall", "Hall")
+
+
+def test_exact_alias_wins_over_a_same_sounding_name_listed_first() -> (
+    None
+):  # AC-19 row 1
+    r = reg([("haul", "haul"), ("hw", "hallway")], ["haul", "hw"], {"hall": "hw"})
+    assert resolve("hall", r) == Area("hw", "hallway", ("hall",))
