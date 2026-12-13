@@ -182,7 +182,8 @@ class Handler:
                 entry.transcript = transcript
                 if _BARE_NAME.fullmatch(transcript):
                     return Phrase.DIDNT_CATCH
-            registry = self.lights.registry
+            # Taken together: the registry may be read while the model thinks.
+            registry, read = self.lights.registry, self.lights.registry_read
             intents = rules.parse(transcript, registry)
             if intents is None:
                 names = [area.name for area in registry.areas]
@@ -192,19 +193,23 @@ class Handler:
         except (TranscriptionError, ModelUnavailableError):
             logger.warning("could not understand the request", exc_info=True)
             return Phrase.COULDNT
-        return await self._act(intents, registry, entry)
+        return await self._act(intents, registry, entry, registry_read=read)
 
     async def _act(
-        self, intents: list[Intent], registry: Registry, entry: RequestLog
+        self,
+        intents: list[Intent],
+        registry: Registry,
+        entry: RequestLog,
+        *,
+        registry_read: bool,
     ) -> Outcome:
         switches = [intent for intent in intents if isinstance(intent, SwitchAreas)]
         if len(switches) < len(intents):
             other = next(i for i in intents if not isinstance(i, SwitchAreas))
             return _NOT_A_SWITCH[type(other)]
-        if not self.lights.registry_read:
-            return (
-                Phrase.CANT_REACH_HA
-            )  # down since start: no area is known yet (AC-11)
+        # Down since start: no area is known yet (AC-11).
+        if not registry_read:
+            return Phrase.CANT_REACH_HA
         unknown = unreachable = False
         results: list[SwitchResult] = []
         for switch in switches:
