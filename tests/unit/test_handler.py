@@ -1081,7 +1081,9 @@ async def test_a_registry_read_but_empty_says_couldnt_not_cant_reach() -> None:
 
 
 @pytest.mark.anyio
-async def test_a_registry_read_while_the_model_thinks_is_used_for_the_request() -> None:
+async def test_a_registry_read_while_the_model_thinks_is_not_used_for_that_request() -> (
+    None
+):
     said = "Octavia, could you get the living room going"
     w = world(
         [said],
@@ -1100,5 +1102,6 @@ async def test_a_registry_read_while_the_model_thinks_is_used_for_the_request() 
 
     # Decided myself: the registry and whether it was read are taken at one moment, before
     # the model; an unknown area from the old empty registry would say "couldnt".
+    assert w.interpreter.asked == [(said, [])]
     assert outcome == "cant_reach_ha"
     assert w.lights.calls == []
