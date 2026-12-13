@@ -320,7 +320,7 @@ async def test_a_hit_with_no_octavia_in_the_transcript_is_silent_and_logged_with
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("bare", ["Octavia…", "octavia?"])
+@pytest.mark.parametrize("bare", ["Octavia…", "octavia?", "Octavia, Octavia…"])
 async def test_a_bare_name_then_5_seconds_of_silence_says_didnt_catch(
     bare: str,
 ) -> None:
@@ -1108,7 +1108,9 @@ async def test_a_registry_read_while_the_model_thinks_is_not_used_for_that_reque
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("again", ["Octavia. Octavia.", "octavia… Octavia?"])
+@pytest.mark.parametrize(
+    "again", ["Octavia. Octavia.", "octavia… Octavia?", "Octavia. Octavia, octavia?"]
+)
 async def test_the_name_said_again_after_a_bare_name_says_didnt_catch(
     again: str,
 ) -> None:
