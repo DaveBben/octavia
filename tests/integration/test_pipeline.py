@@ -1,0 +1,566 @@
+"""Recorded clips through the whole pipeline (spec §6 Testing: AC-1, 2, 6, 21).
+
+Each clip, rendered with Piper by scripts/render_clips.sh, drives the real wake
+model and Silero VAD through `python -m octavia`'s own wiring. Speech to text is
+a fake realtime server on localhost that returns the text of each spoken part the
+audio holds whole; the model is a fake behind httpx; Home Assistant is a fake
+Lights; the speaker is a fake Player that records which phrase it played.
+"""
+
+import asyncio
+import dataclasses
+import json
+import os
+import signal
+import wave
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+import numpy as np
+import pytest
+from websockets.asyncio.server import ServerConnection, serve
+
+from octavia.__main__ import Outside, run
+from octavia.audio import FRAME_SAMPLES, AudioIn, Frame, Player
+from octavia.config import Config, load
+from octavia.exceptions import HAUnreachableError
+from octavia.ha import SwitchResult
+from octavia.intent import Interpreter
+from octavia.registry import Area, Light, Registry
+from octavia.stt import Transcriber
+
+pytestmark = [pytest.mark.integration, pytest.mark.anyio]
+
+ROOT = Path(__file__).resolve().parents[2]
+CLIPS = ROOT / "tests" / "fixtures" / "clips"
+PARTS: dict[str, list[dict[str, Any]]] = json.loads((CLIPS / "clips.json").read_text())
+# A part counts as heard when the audio holds all of it but this much at each
+# end, where the VAD may call a soft sound silence: 0.2 s at 16 kHz.
+EDGE = 3_200
+
+LIVING_ROOM = ("light.lr_sofa", "light.lr_ceiling", "light.lr_floor", "light.lr_shelf")
+KITCHEN = ("light.k_counter", "light.k_pendant")
+PORCH = "light.porch"  # outdoor, in no area
+REGISTRY = Registry(
+    areas=(
+        Area("kitchen", "Kitchen"),
+        Area("living_room", "Living Room", ("lounge",)),
+        Area("bathroom", "Bathroom"),  # sensors only, no lights
+    ),
+    lights=(
+        Light(LIVING_ROOM[0], "living_room"),
+        Light(KITCHEN[0], "kitchen"),
+        Light(LIVING_ROOM[1], "living_room"),
+        Light(PORCH, None),
+        Light(LIVING_ROOM[2], "living_room"),
+        Light(KITCHEN[1], "kitchen"),
+        Light(LIVING_ROOM[3], "living_room"),
+    ),
+)
+LLM_URL = "http://ai-server.test:8080/v1"
+
+
+def states(living_room: str, kitchen: str, porch: str = "off") -> dict[str, str]:
+    return (
+        dict.fromkeys(LIVING_ROOM, living_room)
+        | dict.fromkeys(KITCHEN, kitchen)
+        | {PORCH: porch}
+    )
+
+
+def read_clip(name: str) -> Frame:
+    with wave.open(str(CLIPS / f"{name}.wav"), "rb") as file:
+        assert (file.getframerate(), file.getnchannels()) == (16_000, 1)
+        return np.frombuffer(file.readframes(file.getnframes()), dtype="<i2")
+
+
+class ClipAudio(AudioIn):
+    """The mic, playing a clip in 80 ms frames; then the room goes quiet for good
+    when `endless`, else the stream ends."""
+
+    def __init__(self, clip: str, *, endless: bool = False) -> None:
+        super().__init__("octavia-mic")
+        self.samples = read_clip(clip)
+        self.endless = endless
+        self.started = asyncio.Event()
+
+    async def frames(self) -> AsyncIterator[Frame]:
+        self.started.set()
+        whole = len(self.samples) // FRAME_SAMPLES * FRAME_SAMPLES
+        for start in range(0, whole, FRAME_SAMPLES):
+            await asyncio.sleep(0)  # a frame is a wait on the sound server
+            yield self.samples[start : start + FRAME_SAMPLES].copy()
+        if self.endless:
+            await asyncio.Event().wait()
+
+
+class FakePlayer(Player):
+    """The speaker: records the name of each phrase WAV it is given."""
+
+    def __init__(self) -> None:
+        super().__init__("octavia-speaker")
+        self.played: list[str] = []
+        self.replied = asyncio.Event()
+
+    async def play(self, wav: Path) -> None:
+        self.played.append(wav.stem)
+        self.replied.set()
+
+
+@dataclass
+class FakeLights:
+    """Home Assistant: switches lights in `states`; refuses until connected, like the client."""
+
+    states: dict[str, str]
+    connected: bool = False
+    closed: bool = False
+
+    @property
+    def registry(self) -> Registry:
+        return REGISTRY if self.connected else Registry()
+
+    @property
+    def registry_read(self) -> bool:
+        return self.connected
+
+    async def connect(self) -> None:
+        self.connected = True
+
+    async def aclose(self) -> None:
+        self.connected, self.closed = False, True
+
+    async def switch(
+        self, entity_ids: list[str], state: Literal["on", "off"]
+    ) -> SwitchResult:
+        if not self.connected:
+            raise HAUnreachableError("not connected to Home Assistant")
+        already = tuple(e for e in entity_ids if self.states[e] == state)
+        changed = tuple(e for e in entity_ids if e not in already)
+        for entity_id in changed:
+            self.states[entity_id] = state
+        return SwitchResult(changed=changed, already=already, unresponsive=())
+
+
+# down: nothing listening, as when the server has crashed.
+SttMode = Literal["ok", "error", "stall", "down"]
+
+
+class FakeSpeechToText:
+    """The AI server's realtime endpoint: the text of each part of `clip` the audio holds whole."""
+
+    def __init__(self, clip: str, mode: SttMode) -> None:
+        self.clip = read_clip(clip).tobytes()
+        self.parts = PARTS[clip]
+        self.mode = mode
+        self.sent: list[str] = []
+
+    def text_of(self, audio: bytes) -> str:
+        heard = [
+            part["text"]
+            for part in self.parts
+            if self.clip[2 * (part["start"] + EDGE) : 2 * (part["end"] - EDGE)] in audio
+        ]
+        return " ".join(heard)
+
+    async def handle(self, ws: ServerConnection) -> None:
+        await ws.recv()  # session.update
+        audio = bytearray()
+        async for message in ws:
+            if isinstance(message, bytes):
+                audio += message
+            elif json.loads(message)["type"] == "input_audio_buffer.commit":
+                break
+        if self.mode == "stall":
+            await ws.wait_closed()
+            return
+        if self.mode == "error":
+            await ws.send(json.dumps({"type": "error", "error": {"message": "boom"}}))
+            return
+        text = self.text_of(bytes(audio))
+        self.sent.append(text)
+        event = "conversation.item.input_audio_transcription.completed"
+        await ws.send(json.dumps({"type": event, "transcript": text}))
+
+
+ModelMode = Literal["ok", "error", "stall"]
+
+
+def tool_call(areas: list[str], state: str) -> dict[str, Any]:
+    arguments = json.dumps({"areas": areas, "state": state})
+    return {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "set_area_lights", "arguments": arguments},
+    }
+
+
+# What the model makes of the transcripts the rules pass on.
+MODEL_ANSWERS: dict[str, dict[str, Any]] = {
+    "Octavia, turn on the mmhm.": {"content": "GARBLED"},
+    "Did Octavia turn the lights off?": {"content": "IGNORE"},
+    "Octavia, switch on the living room.": {
+        "content": "",
+        "tool_calls": [tool_call(["living room"], "on")],
+    },
+}
+
+
+@dataclass
+class FakeModel:
+    """llama-swap's chat completions: answers the transcripts it knows, 500 to the rest."""
+
+    mode: ModelMode
+    asked: list[str] = field(default_factory=list)
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
+        content = json.loads(request.content)["messages"][-1]["content"]
+        transcript = content.split("Transcript: ", 1)[1]
+        self.asked.append(transcript)
+        if self.mode == "stall":
+            await asyncio.Event().wait()
+        answer = MODEL_ANSWERS.get(transcript)
+        if self.mode == "error" or answer is None:
+            return httpx.Response(500, json={"error": "model crashed"})
+        message = {"role": "assistant", **answer}
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+
+@dataclass
+class Heard:
+    played: list[str]
+    states: dict[str, str]
+    log: list[dict[str, Any]]
+    stt: FakeSpeechToText
+    model: FakeModel
+    ha_closed: bool
+
+
+Hear = Callable[..., Awaitable[Heard]]
+
+
+@pytest.fixture
+def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Config:
+    """The repository's octavia.toml, so the wake threshold is production's."""
+    monkeypatch.setenv("OCTAVIA_HA_TOKEN", "a-token")
+    monkeypatch.setenv("no_proxy", "*")
+    return dataclasses.replace(load(ROOT / "octavia.toml"), log_dir=tmp_path / "log")
+
+
+def read_log(log_dir: Path) -> list[dict[str, Any]]:
+    return [
+        json.loads(line)
+        for path in sorted(log_dir.glob("requests-*.jsonl"))
+        for line in path.read_text().splitlines()
+    ]
+
+
+@pytest.fixture
+def hear(config: Config) -> Hear:
+    async def play_clip(
+        clip: str,
+        before: dict[str, str],
+        *,
+        stt: SttMode = "ok",
+        model: ModelMode = "ok",
+        timeout_s: float = 2.0,
+    ) -> Heard:
+        speech = FakeSpeechToText(clip, stt)
+        fake_model = FakeModel(model)
+        lights = FakeLights(dict(before))
+        player = FakePlayer()
+        interpreter = Interpreter(
+            LLM_URL,
+            config.model,
+            transport=httpx.MockTransport(fake_model.handle),
+            timeout_s=timeout_s,
+        )
+        async with serve(speech.handle, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            if stt == "down":
+                server.close()
+                await server.wait_closed()
+            transcriber = Transcriber(f"ws://127.0.0.1:{port}/", timeout_s=timeout_s)
+            outside = Outside(ClipAudio(clip), player, transcriber, interpreter, lights)
+            try:
+                async with asyncio.timeout(10):  # a hang fails here, not in 60 s
+                    await run(config, outside)
+            finally:
+                await interpreter.aclose()
+        return Heard(
+            player.played,
+            lights.states,
+            read_log(config.log_dir),
+            speech,
+            fake_model,
+            lights.closed,
+        )
+
+    return play_clip
+
+
+# AC-1
+
+
+async def test_turn_on_the_living_room_turns_its_4_lights_on_and_plays_success(
+    hear: Hear,
+) -> None:
+    heard = await hear("turn_on", states(living_room="off", kitchen="off"))
+
+    assert heard.states == states(living_room="on", kitchen="off")
+    assert heard.played == ["success"]
+
+
+async def test_turn_off_the_living_room_turns_its_4_lights_off_and_plays_success(
+    hear: Hear,
+) -> None:
+    heard = await hear("turn_off", states(living_room="on", kitchen="on", porch="on"))
+
+    assert heard.states == states(living_room="off", kitchen="on", porch="on")
+    assert heard.played == ["success"]
+
+
+async def test_one_request_writes_one_log_line_with_its_transcript_and_outcome(
+    hear: Hear,
+) -> None:
+    heard = await hear("turn_on", states(living_room="off", kitchen="off"))
+
+    assert [
+        (line["addressed"], line["transcript"], line["outcome"], line["intents"])
+        for line in heard.log
+    ] == [
+        (
+            True,
+            "Octavia, turn on the living room.",
+            "SUCCESS",
+            [{"areas": ["living_room"], "state": "on"}],
+        )
+    ]
+
+
+async def test_when_the_clip_ends_home_assistant_is_closed(hear: Hear) -> None:
+    heard = await hear("turn_on", states(living_room="off", kitchen="off"))
+
+    assert heard.ha_closed
+
+
+# AC-2: the wake word anywhere; words before it count.
+
+
+@pytest.mark.parametrize(
+    "clip",
+    [
+        "name_first",  # "Octavia turn on the living room"
+        "name_then_pause",  # "Octavia… turn on the living room"
+        "name_last",  # "Turn on the living room, Octavia"
+        "name_middle",  # "Could you, Octavia, turn on the living room lights"
+    ],
+)
+async def test_the_wake_word_in_any_position_turns_the_living_room_on(
+    hear: Hear, clip: str
+) -> None:
+    heard = await hear(clip, states(living_room="off", kitchen="off"))
+
+    assert heard.states == states(living_room="on", kitchen="off")
+    assert heard.played == ["success"]
+
+
+async def test_words_said_before_the_wake_word_reach_speech_to_text(
+    hear: Hear,
+) -> None:
+    heard = await hear("name_last", states(living_room="off", kitchen="off"))
+
+    assert heard.stt.sent == ["Turn on the living room, Octavia."]
+
+
+# AC-6
+
+
+async def test_a_name_then_4_seconds_quiet_then_the_request_works_as_ac1(
+    hear: Hear,
+) -> None:
+    heard = await hear("name_then_long_pause", states(living_room="off", kitchen="off"))
+
+    assert heard.states == states(living_room="on", kitchen="off")
+    assert heard.played == ["success"]
+
+
+async def test_a_bare_name_then_silence_says_didnt_catch_and_a_request_after_the_wait_does_nothing(
+    hear: Hear,
+) -> None:
+    # "Octavia." then 7 s of silence, then "Turn on the living room." with no name.
+    heard = await hear("name_then_silence", states(living_room="off", kitchen="off"))
+
+    assert heard.states == states(living_room="off", kitchen="off")
+    assert heard.played == ["didnt_catch"]
+
+
+async def test_a_garbled_request_says_didnt_catch_and_changes_nothing(
+    hear: Hear,
+) -> None:
+    heard = await hear("garbled", states(living_room="off", kitchen="on"))
+
+    assert heard.states == states(living_room="off", kitchen="on")
+    assert heard.played == ["didnt_catch"]
+    assert heard.model.asked == ["Octavia, turn on the mmhm."]
+
+
+async def test_talk_about_octavia_gets_no_reply_and_changes_nothing(
+    hear: Hear,
+) -> None:
+    heard = await hear("talk_about", states(living_room="on", kitchen="off"))
+
+    assert heard.states == states(living_room="on", kitchen="off")
+    assert heard.played == []
+    # It woke, was addressed by name, and the model called it talk.
+    assert [
+        (line["addressed"], line["transcript"], line["outcome"]) for line in heard.log
+    ] == [(True, "Did Octavia turn the lights off?", None)]
+
+
+async def test_a_name_that_only_sounds_like_octavia_gets_no_reply_and_is_logged_as_rejected(
+    hear: Hear,
+) -> None:
+    heard = await hear("sounds_like", states(living_room="off", kitchen="off"))
+
+    assert heard.states == states(living_room="off", kitchen="off")
+    assert heard.played == []
+    assert [(line["addressed"], line["transcript"]) for line in heard.log] == [
+        (False, None)
+    ]
+
+
+# AC-21: speech to text or the model fails, or takes too long.
+
+
+async def test_speech_to_text_reporting_an_error_says_couldnt_and_changes_nothing(
+    hear: Hear,
+) -> None:
+    heard = await hear("turn_on", states(living_room="off", kitchen="off"), stt="error")
+
+    assert heard.states == states(living_room="off", kitchen="off")
+    assert heard.played == ["couldnt"]
+
+
+async def test_speech_to_text_crashed_says_couldnt_and_changes_nothing(
+    hear: Hear,
+) -> None:
+    heard = await hear("turn_on", states(living_room="off", kitchen="off"), stt="down")
+
+    assert heard.states == states(living_room="off", kitchen="off")
+    assert heard.played == ["couldnt"]
+
+
+async def test_speech_to_text_too_slow_says_couldnt_and_changes_nothing(
+    hear: Hear,
+) -> None:
+    heard = await hear(
+        "turn_on", states(living_room="off", kitchen="off"), stt="stall", timeout_s=0.1
+    )
+
+    assert heard.states == states(living_room="off", kitchen="off")
+    assert heard.played == ["couldnt"]
+
+
+async def test_a_request_only_the_model_understands_switches_when_the_model_answers(
+    hear: Hear,
+) -> None:
+    heard = await hear("switch_on", states(living_room="off", kitchen="off"))
+
+    assert heard.states == states(living_room="on", kitchen="off")
+    assert heard.played == ["success"]
+    assert heard.model.asked == ["Octavia, switch on the living room."]
+
+
+async def test_the_model_crashing_says_couldnt_and_changes_nothing(
+    hear: Hear,
+) -> None:
+    heard = await hear(
+        "switch_on", states(living_room="off", kitchen="off"), model="error"
+    )
+
+    assert heard.states == states(living_room="off", kitchen="off")
+    assert heard.played == ["couldnt"]
+    assert heard.model.asked == ["Octavia, switch on the living room."]
+
+
+async def test_the_model_too_slow_says_couldnt_and_changes_nothing(
+    hear: Hear,
+) -> None:
+    heard = await hear(
+        "switch_on",
+        states(living_room="off", kitchen="off"),
+        model="stall",
+        timeout_s=0.1,
+    )
+
+    assert heard.states == states(living_room="off", kitchen="off")
+    assert heard.played == ["couldnt"]
+    assert heard.model.asked == ["Octavia, switch on the living room."]
+
+
+# AC-20: a second request while the first is handled.
+
+
+async def test_a_second_request_said_while_the_first_is_handled_is_done_after_it(
+    hear: Hear,
+) -> None:
+    heard = await hear("two_requests", states(living_room="off", kitchen="on"))
+
+    assert heard.states == states(living_room="on", kitchen="off")
+    assert heard.played == ["success", "success"]
+    assert [line["intents"] for line in heard.log] == [
+        [{"areas": ["living_room"], "state": "on"}],
+        [{"areas": ["kitchen"], "state": "off"}],
+    ]
+
+
+# Shutting down
+
+
+@pytest.mark.parametrize(
+    ("sig", "default"),
+    [
+        (signal.SIGTERM, signal.SIG_DFL),
+        (signal.SIGINT, signal.default_int_handler),
+    ],
+)
+async def test_a_stop_signal_ends_it_cleanly_and_closes_home_assistant(
+    config: Config, sig: signal.Signals, default: object
+) -> None:
+    audio = ClipAudio("turn_on", endless=True)
+    player = FakePlayer()
+    lights = FakeLights(states(living_room="off", kitchen="off"))
+    model = FakeModel("ok")
+    interpreter = Interpreter(
+        LLM_URL, config.model, transport=httpx.MockTransport(model.handle)
+    )
+    speech = FakeSpeechToText("turn_on", "ok")
+    async with serve(speech.handle, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        outside = Outside(
+            audio, player, Transcriber(f"ws://127.0.0.1:{port}/"), interpreter, lights
+        )
+        running = asyncio.create_task(run(config, outside))
+        try:
+            replied = asyncio.create_task(player.replied.wait())
+            await asyncio.wait(
+                {replied, running}, timeout=5, return_when="FIRST_COMPLETED"
+            )
+            replied.cancel()
+            assert not running.done(), "it stopped before it was told to"
+            assert player.played == ["success"]
+            # Only once it is caught: the default would end the test run itself.
+            assert signal.getsignal(sig) is not default
+            os.kill(os.getpid(), sig)
+            async with asyncio.timeout(5):
+                await running
+        finally:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+            await interpreter.aclose()
+
+    assert lights.closed
+    assert signal.getsignal(sig) is default
