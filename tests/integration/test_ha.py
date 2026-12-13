@@ -13,7 +13,7 @@ import websockets
 from websockets.asyncio.server import Server, ServerConnection, serve
 
 from octavia.exceptions import OctaviaError
-from octavia.ha import HAUnreachable, HomeAssistant, SwitchResult
+from octavia.ha import HAUnreachableError, HomeAssistant, SwitchResult
 from octavia.registry import Area, Light, Registry
 
 pytestmark = pytest.mark.integration
@@ -296,7 +296,7 @@ async def connect() -> AsyncIterator[Connect]:
         ha = HomeAssistant(url, TOKEN, **settings)
         clients.append(ha)
         # Whether connect() may raise when HA is down is the spec's silence: either way, go on.
-        with contextlib.suppress(HAUnreachable):
+        with contextlib.suppress(HAUnreachableError):
             await ha.connect()
         return ha
 
@@ -320,7 +320,7 @@ async def switch_once_back(
         while True:
             try:
                 return await ha.switch(ids, state)
-            except HAUnreachable:
+            except HAUnreachableError:
                 await asyncio.sleep(0.01)
 
 
@@ -631,7 +631,7 @@ async def test_losing_the_connection_while_a_light_is_still_pending_raises_unrea
         await fake.stop()
 
     task = asyncio.create_task(stop_soon())
-    with pytest.raises(HAUnreachable):
+    with pytest.raises(HAUnreachableError):
         await ha.switch(LIVING_ROOM, "on")
     await task
 
@@ -644,7 +644,7 @@ async def test_a_home_assistant_that_stops_answering_after_connecting_is_given_u
     ha = await connect(fake.url)
     started = time.monotonic()
 
-    with pytest.raises(HAUnreachable):
+    with pytest.raises(HAUnreachableError):
         await ha.switch(LIVING_ROOM, "on")
 
     assert time.monotonic() - started < 3.0
@@ -664,7 +664,7 @@ async def test_a_home_assistant_that_goes_silent_after_connecting_is_given_up_on
     }
     started = time.monotonic()
 
-    with pytest.raises(HAUnreachable):
+    with pytest.raises(HAUnreachableError):
         await ha.switch(LIVING_ROOM, "on")
 
     assert time.monotonic() - started < 2.5  # not a second wait for the unsubscribe
@@ -693,7 +693,7 @@ async def test_a_server_that_upgrades_the_connection_then_says_nothing_is_given_
     started = time.monotonic()
 
     ha = await connect(fake.url)
-    with pytest.raises(HAUnreachable):
+    with pytest.raises(HAUnreachableError):
         await ha.switch(LIVING_ROOM, "on")
 
     assert 1.9 <= time.monotonic() - started < 2.5
@@ -759,10 +759,10 @@ async def test_a_second_switch_after_the_first_reports_its_own_lights(
 # --- AC-11: Home Assistant can't be reached ---------------------------------
 
 
-# already passing: HAUnreachable is defined by the stub; this guards that it stays an OctaviaError
+# already passing: HAUnreachableError is defined by the stub; this guards that it stays an OctaviaError
 @pytest.mark.anyio
 async def test_ha_unreachable_is_an_octavia_error() -> None:
-    assert issubclass(HAUnreachable, OctaviaError)
+    assert issubclass(HAUnreachableError, OctaviaError)
 
 
 @pytest.mark.anyio
@@ -772,7 +772,7 @@ async def test_nothing_listening_means_switch_raises_unreachable(
     await fake.stop()
     ha = await connect(fake.url)
 
-    with pytest.raises(HAUnreachable):
+    with pytest.raises(HAUnreachableError):
         await ha.switch(LIVING_ROOM, "on")
 
     assert fake.calls() == []
@@ -786,7 +786,7 @@ async def test_restarting_home_assistant_raises_unreachable_then_the_client_reco
     ha = await connect(fake.url)
     await fake.stop()
 
-    with pytest.raises(HAUnreachable):
+    with pytest.raises(HAUnreachableError):
         await ha.switch(LIVING_ROOM, "on")
     assert [fake.states[e] for e in LIVING_ROOM] == ["off"] * 4
     assert ordered(ha.registry) == ordered(
@@ -808,7 +808,7 @@ async def test_losing_the_connection_while_waiting_for_the_lights_raises_unreach
     fake.drop_on_call = True
     ha = await connect(fake.url)
 
-    with pytest.raises(HAUnreachable):
+    with pytest.raises(HAUnreachableError):
         await ha.switch(LIVING_ROOM, "on")
 
 
@@ -826,7 +826,7 @@ async def test_a_server_that_never_answers_is_given_up_on_after_two_seconds(
     started = time.monotonic()
     try:
         ha = await connect(f"ws://127.0.0.1:{port}/api/websocket")
-        with pytest.raises(HAUnreachable):
+        with pytest.raises(HAUnreachableError):
             await ha.switch(LIVING_ROOM, "on")
     finally:
         server.close()

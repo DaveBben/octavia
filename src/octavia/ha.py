@@ -30,15 +30,11 @@ _REGISTRY_EVENTS = (
 )
 
 
-# ruff: disable[N818]  (the spec's name)
-class HAUnreachable(OctaviaError):
+class HAUnreachableError(OctaviaError):
     """Raised when Home Assistant is down, restarting, or does not answer."""
 
 
-# ruff: enable[N818]
-
-
-class _Refused(HAUnreachable):
+class _RefusedError(HAUnreachableError):
     """Home Assistant is up and answered that it could not do the command."""
 
 
@@ -82,7 +78,7 @@ class HomeAssistant:
         """Start the background connection and wait for its first attempt.
 
         Does not raise when Home Assistant is down: it keeps trying, and `switch`
-        raises HAUnreachable until it is back.
+        raises HAUnreachableError until it is back.
         """
         if self._task is None:
             self._task = asyncio.create_task(self._keep_connected())
@@ -99,7 +95,7 @@ class HomeAssistant:
     ) -> SwitchResult:
         """Turn the lights on or off and watch up to `switch_timeout_s` for each to follow.
 
-        Raises HAUnreachable when Home Assistant cannot be reached, or the
+        Raises HAUnreachableError when Home Assistant cannot be reached, or the
         connection is lost while waiting.
         """
         sub_id = next(self._ids)
@@ -147,7 +143,7 @@ class HomeAssistant:
 
         def apply(event: dict[str, Any] | None) -> None:
             if event is None:
-                raise HAUnreachable("lost the connection while switching")
+                raise HAUnreachableError("lost the connection while switching")
             entity_id, new = event["entity_id"], event.get("new_state")
             if entity_id in pending and new:
                 if new["state"] == state:
@@ -165,7 +161,7 @@ class HomeAssistant:
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(self._switch_timeout_s):
                     # Refused: some lights may still have switched, so keep watching.
-                    with contextlib.suppress(_Refused):
+                    with contextlib.suppress(_RefusedError):
                         # No time limit of its own: the watch's 3 s bounds it, and
                         # Home Assistant answers only once the lights have tried.
                         await self._command(call, timeout_s=None)
@@ -191,7 +187,7 @@ class HomeAssistant:
             self._ws = None
             for future in self._pending.values():
                 if not future.done():
-                    future.set_exception(HAUnreachable("connection lost"))
+                    future.set_exception(HAUnreachableError("connection lost"))
             for events in self._watchers.values():
                 events.put_nowait(None)
             self._first_attempt.set()
@@ -210,7 +206,7 @@ class HomeAssistant:
                 await ws.recv()  # auth_required
                 await ws.send(json.dumps({"type": "auth", "access_token": self._token}))
                 if json.loads(await ws.recv())["type"] != "auth_ok":
-                    raise HAUnreachable("Home Assistant refused the token")
+                    raise HAUnreachableError("Home Assistant refused the token")
             self._ws = ws
             async with asyncio.TaskGroup() as group:
                 group.create_task(self._read(ws))
@@ -225,7 +221,7 @@ class HomeAssistant:
                     future.set_result(message)
             elif message["type"] == "event":
                 self._on_event(message["id"], message["event"])
-        raise HAUnreachable("Home Assistant closed the connection")
+        raise HAUnreachableError("Home Assistant closed the connection")
 
     def _on_event(self, sub_id: int, event: dict[str, Any]) -> None:
         if event["event_type"] in _REGISTRY_EVENTS:
@@ -276,10 +272,10 @@ class HomeAssistant:
         msg_id: int | None = None,
         timeout_s: float | None = _COMMAND_TIMEOUT_S,
     ) -> Any:
-        """Send a command and return its result; HAUnreachable when it cannot be done."""
+        """Send a command and return its result; HAUnreachableError when it cannot be done."""
         ws = self._ws
         if ws is None:
-            raise HAUnreachable("not connected to Home Assistant")
+            raise HAUnreachableError("not connected to Home Assistant")
         msg_id = msg_id or next(self._ids)
         future: asyncio.Future[dict[str, Any]] = (
             asyncio.get_running_loop().create_future()
@@ -290,11 +286,11 @@ class HomeAssistant:
             async with asyncio.timeout(timeout_s):
                 reply = await future
         except (websockets.ConnectionClosed, TimeoutError) as error:
-            raise HAUnreachable(f"no answer to {payload['type']}") from error
+            raise HAUnreachableError(f"no answer to {payload['type']}") from error
         finally:
             del self._pending[msg_id]
         if not reply["success"]:
-            raise _Refused(f"Home Assistant refused {payload['type']}: {reply}")
+            raise _RefusedError(f"Home Assistant refused {payload['type']}: {reply}")
         return reply.get("result")
 
     # ruff: enable[ANN401]
