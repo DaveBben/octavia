@@ -231,3 +231,32 @@ def test_a_number_that_differs_from_the_matched_alias_matches_nothing() -> (
 ):  # AC-19 row 4
     r = reg([("s", "spare"), ("k", "kitchen")], ["s", "k"], {"Room 2": "s"})
     assert resolve("rum 3", r) is None
+
+
+# already passing: closes review gaps on the number comparison
+@pytest.mark.parametrize("order", [("f1", "f2"), ("f2", "f1")])
+def test_a_wrong_second_number_matches_nothing(
+    order: tuple[str, str],
+) -> None:  # AC-19 row 4
+    names = {"f1": "Floor 2 Bedroom 1", "f2": "Floor 2 Bedroom 2"}
+    r = reg([(i, names[i]) for i in order], ["f1", "f2"])
+    assert resolve("floor 2 bedroom 3", r) is None
+
+
+# already passing: closes review gaps on the number comparison
+@pytest.mark.parametrize("heard", ["floor 3 bedroom 1", "floor 1 bedroom 2"])
+def test_wrong_or_swapped_numbers_match_nothing(heard: str) -> None:  # AC-19 row 4
+    r = reg([("f1", "Floor 2 Bedroom 1"), ("k", "Kitchen")], ["f1", "k"])
+    assert resolve(heard, r) is None
+
+
+# already passing: closes review gaps on the number comparison
+def test_the_matched_alias_number_counts_not_the_names() -> None:  # AC-19 row 4
+    r = reg([("s", "Bedroom 3"), ("k", "Kitchen")], ["s", "k"], {"Room 2": "s"})
+    assert resolve("rum 2", r) == Area("s", "Bedroom 3", ("Room 2",))
+
+
+# punctuation after a number word, as speech-to-text writes it
+def test_a_number_word_with_punctuation_still_counts() -> None:  # AC-19 row 4
+    r = reg([("b1", "Bedroom 1"), ("b2", "Bedroom 2")], ["b1", "b2"])
+    assert resolve("bedroom three.", r) is None
