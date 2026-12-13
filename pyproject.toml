@@ -15,6 +15,7 @@ dependencies = [
     "sounddevice>=0.5.6",
     "openwakeword>=0.4.0",
     "silero-vad>=6.3",
+    "torch>=2.15.0",
 ]
 
 [dependency-groups]
@@ -135,6 +136,12 @@ enable_error_code = [
     "unused-awaitable",
 ]
 
+# These ship no type information. The rule against `type: ignore` leaves this as
+# the only way to import them; the calls into them are wrapped in typed code.
+[[tool.mypy.overrides]]
+module = ["sounddevice", "openwakeword.*", "silero_vad"]
+ignore_missing_imports = true
+
 [tool.importlinter]
 # Architectural tests, and the only record of the intended shape of the package.
 # ruff and mypy see one file at a time; nothing else in the gate can tell you a
@@ -150,6 +157,9 @@ enable_error_code = [
 #   areas.py       Spoken name -> area. Imports registry.
 #   gate.py        The "octavia" word check. Imports nothing first-party.
 #   config.py      Loads octavia.toml. Imports nothing first-party.
+#   audio.py       Mic frames in, WAV out, via sounddevice. Imports nothing first-party.
+#   wake.py        The wake word detector. Imports audio.
+#   listener.py    Wake word + VAD -> utterances. Imports audio, wake.
 #
 # Allowed dependencies, and nothing else:
 #   __main__ -> logger, exceptions
@@ -223,4 +233,4 @@ exclude_lines = [
 [tool.deptry]
 # Runtime dependencies are added up front for the parts that use them; drop this
 # once every part has landed.
-per_rule_ignores = { DEP002 = ["websockets", "httpx", "numpy", "sounddevice", "openwakeword", "silero-vad"] }
+per_rule_ignores = { DEP002 = ["websockets", "httpx"] }

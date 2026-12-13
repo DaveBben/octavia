@@ -78,6 +78,14 @@ jobs:
 
       - run: uv sync --locked
 
+      # sounddevice starts PortAudio when it is imported, and PortAudio's
+      # PulseAudio support fails to start without a sound server. The tests
+      # open no device; the server only has to be there.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libportaudio2 pulseaudio
+          pulseaudio --start
+
       # HYPOTHESIS_PROFILE=ci: the thorough profile in tests/conftest.py.
       - run: uv run pytest --cov
         env:
