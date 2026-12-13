@@ -120,17 +120,24 @@ class Handler:
     async def run(self, queue: asyncio.Queue[Utterance]) -> None:
         """Handle the utterances in the queue, one at a time, for ever (AC-20)."""
         while True:
-            await self.handle(await queue.get())
+            utt = await queue.get()
+            try:
+                await self.handle(utt)
+            except Exception:
+                # Only the request in flight is lost, never the ones after it.
+                logger.exception("the request failed")
 
     async def handle(self, utt: Utterance) -> Outcome:
         """Act on one utterance, play its one reply, and log it."""
         entry = RequestLog(ts=self.wall(), addressed=None, ms=dict.fromkeys(_STEPS))
         self._heard(utt, entry)
         phrase = await self._decide(utt, entry)
-        if phrase is not None:
-            await self.player.play(phrases.wav(phrase, self.phrases_dir))
         entry.outcome = phrase.name if phrase else None
-        self.log.record(entry)
+        try:
+            if phrase is not None:
+                await self.player.play(phrases.wav(phrase, self.phrases_dir))
+        finally:
+            self.log.record(entry)
         return phrase
 
     def _heard(self, utt: Utterance, entry: RequestLog) -> None:
@@ -138,7 +145,7 @@ class Handler:
         since = self.clock() - utt.ended_at
         entry.ts = self.wall() - timedelta(seconds=since)
         entry.ms["endpoint"] = _ms(since)
-        entry.ms["total"] = None
+        entry.ms["stt"] = None  # after a bare name, only the request's own counts
         self._ended_at = utt.ended_at
 
     async def _timed[T](self, entry: RequestLog, step: str, call: Awaitable[T]) -> T:
