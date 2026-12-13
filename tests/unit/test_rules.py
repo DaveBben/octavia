@@ -1,6 +1,7 @@
 """The rules fast path: plain requests parsed without the model."""
 
 import string
+from typing import Literal
 
 import pytest
 from hypothesis import given
@@ -211,7 +212,7 @@ _REQUESTS = [
     template=st.sampled_from([t for t, _ in _REQUESTS]),
 )
 def test_any_area_name_with_the_wake_word_first_middle_or_last(
-    name: str, state: str, template: str
+    name: str, state: Literal["on", "off"], template: str
 ) -> None:
     registry = Registry(
         areas=[Area("x", name.title()), Area("y", "Other Place")],
@@ -220,4 +221,4 @@ def test_any_area_name_with_the_wake_word_first_middle_or_last(
 
     said = template.format(state=state, name=name)
 
-    assert parse(said, registry) == [SwitchAreas([name], state)]  # type: ignore[arg-type]
+    assert parse(said, registry) == [SwitchAreas([name], state)]

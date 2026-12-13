@@ -5,6 +5,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -68,7 +69,7 @@ class Fake:
         return await self.answer(request)
 
     @property
-    def body(self) -> dict[str, object]:
+    def body(self) -> dict[str, Any]:
         assert self.requests, "nothing was sent"
         parsed = json.loads(self.requests[-1].content)
         assert isinstance(parsed, dict)
@@ -167,9 +168,9 @@ async def test_the_system_prompt_is_the_same_for_every_request(
     server, client = fake
 
     await ask(client, "octavia turn on the living room", ["living room", "kitchen"])
-    first = server.body["messages"][0]  # type: ignore[index]
+    first = server.body["messages"][0]
     await ask(client, "turn off the office octavia", ["office"])
-    second = server.body["messages"][0]  # type: ignore[index]
+    second = server.body["messages"][0]
 
     assert first["role"] == "system"
     assert first == second
@@ -189,12 +190,14 @@ async def test_the_system_prompt_is_the_same_for_every_request(
     ],
 )
 async def test_a_set_area_lights_call_becomes_a_switch(
-    fake: tuple[Fake, httpx.AsyncClient], areas: list[str], state: str
+    fake: tuple[Fake, httpx.AsyncClient],
+    areas: list[str],
+    state: Literal["on", "off"],
 ) -> None:
     server, client = fake
     server.respond(reply(calls=[lights(areas, state)]))
 
-    assert await ask(client) == [SwitchAreas(areas, state)]  # type: ignore[arg-type]
+    assert await ask(client) == [SwitchAreas(areas, state)]
 
 
 @pytest.mark.anyio
