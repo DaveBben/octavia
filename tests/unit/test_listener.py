@@ -156,6 +156,38 @@ async def test_it_goes_back_no_further_than_8_seconds(clock: FakeClock) -> None:
 
 
 @pytest.mark.anyio
+async def test_an_utterance_is_cut_at_15_seconds_from_the_wake_hit(
+    clock: FakeClock,
+) -> None:
+    # Talk that never stops: the name at 20, 15 s is 187.5 frames, so about 207.
+    heard, _ = stream(400, spans(range(400)), [20], clock)
+
+    found = await collect(heard)
+
+    assert len(found) == 1
+    ids = numbers(found[0].audio)
+    assert ids[0] == 0
+    assert ids[-1] in (20 + 187, 20 + 188)
+    assert found[0].ended_at == pytest.approx(START + ids[-1] * FRAME_S)
+
+
+@pytest.mark.anyio
+async def test_a_request_after_the_name_is_cut_at_15_seconds_too(
+    clock: FakeClock,
+) -> None:
+    speech = spans(range(10, 13), range(43, 400))
+    heard, _ = stream(400, speech, [12], clock)
+    first = await anext(heard)
+
+    joined = await heard.follow_up(first)
+
+    assert joined is not None
+    ids = numbers(joined.audio)
+    assert ids[:4] == [10, 11, 12, 43]
+    assert ids[-1] in (43 + 187, 43 + 188)
+
+
+@pytest.mark.anyio
 async def test_a_second_request_does_not_reach_back_into_the_first(
     clock: FakeClock,
 ) -> None:
