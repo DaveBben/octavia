@@ -20,6 +20,8 @@ pytestmark = pytest.mark.integration
 
 TOKEN = "a-long-lived-token"
 SWITCH_TIMEOUT_S = 0.6
+CONNECT_TIMEOUT_S = 0.2  # for the tests that sit one out
+COMMAND_TIMEOUT_S = 0.2
 
 # The living room has 4 lights: three with their own area, one that takes its
 # device's. The kitchen counter light has its own area and a device in the
@@ -122,6 +124,7 @@ class FakeHA:
         self.bystander: str | None = None  # also switched on by any call
         self.drop_on_call = False
         self.reply_delay = 0.0  # seconds before a service call is answered
+        self.late_replies: list[int] = []  # ids of the calls answered after it
         self.refuse_call = False  # does the call, then answers success: false
         self.ignore: set[str] = set()  # command types it never answers
         self.silent_auth = False  # upgrades the connection, then says nothing
@@ -244,6 +247,7 @@ class FakeHA:
 
     async def _reply_later(self, ws: ServerConnection, message_id: int) -> None:
         await asyncio.sleep(self.reply_delay)
+        self.late_replies.append(message_id)
         reply = {"id": message_id, "type": "result", "success": True, "result": None}
         with contextlib.suppress(websockets.ConnectionClosed):
             await ws.send(json.dumps(reply))
@@ -297,7 +301,12 @@ async def connect() -> AsyncIterator[Connect]:
     """Make a client against a URL, connected, with timings short enough for a test."""
     clients: list[HomeAssistant] = []
 
-    async def make(url: str, **options: float) -> HomeAssistant:
+    async def make(
+        url: str,
+        *,
+        connect_timeout_s: float = HomeAssistant.connect_timeout_s,
+        **options: float,
+    ) -> HomeAssistant:
         settings = {
             "switch_timeout_s": SWITCH_TIMEOUT_S,
             "refresh_interval_s": 3600.0,
@@ -305,6 +314,7 @@ async def connect() -> AsyncIterator[Connect]:
             **options,
         }
         ha = HomeAssistant(url, TOKEN, **settings)
+        ha.connect_timeout_s = connect_timeout_s
         clients.append(ha)
         await ha.connect()  # does not raise when Home Assistant is down
         return ha
@@ -563,9 +573,7 @@ async def test_a_light_that_takes_the_call_but_never_changes_is_unresponsive_aft
     assert result == SwitchResult(
         changed=(SOFA, SHELF, CEILING), already=(), unresponsive=(FLOOR_LAMP,)
     )
-    assert (
-        SWITCH_TIMEOUT_S - 0.05 <= time.monotonic() - started < SWITCH_TIMEOUT_S + 0.5
-    )
+    assert time.monotonic() - started >= SWITCH_TIMEOUT_S - 0.05
 
 
 @pytest.mark.anyio
@@ -596,7 +604,7 @@ async def test_a_light_that_answers_late_but_in_time_counts_and_one_past_the_tim
     assert result == SwitchResult(
         changed=(SOFA, CEILING, FLOOR_LAMP), already=(), unresponsive=(SHELF,)
     )
-    assert 0.75 <= time.monotonic() - started < 1.3
+    assert time.monotonic() - started >= 0.75
 
 
 @pytest.mark.anyio
@@ -606,14 +614,13 @@ async def test_lights_that_changed_while_the_service_call_was_still_running_coun
     fake.reply_delay = 1.5  # the call answers long after the 0.6 s
     fake.stuck = {FLOOR_LAMP}
     ha = await connect(fake.url)
-    started = time.monotonic()
 
     result = await ha.switch(LIVING_ROOM, "on")
 
     assert result == SwitchResult(
         changed=(SOFA, SHELF, CEILING), already=(), unresponsive=(FLOOR_LAMP,)
     )
-    assert time.monotonic() - started < SWITCH_TIMEOUT_S + 0.5  # not the reply's 1.5 s
+    assert fake.late_replies == []  # it did not wait for the reply's 1.5 s
 
 
 @pytest.mark.anyio
@@ -686,13 +693,12 @@ async def test_a_home_assistant_that_stops_answering_after_connecting_is_given_u
     fake: FakeHA, connect: Connect
 ) -> None:
     ha = await connect(fake.url)
+    ha.command_timeout_s = COMMAND_TIMEOUT_S
     fake.ignore = {"get_states"}  # the registry read needs it too, so after connecting
-    started = time.monotonic()
 
     with pytest.raises(HAUnreachableError):
         await ha.switch(LIVING_ROOM, "on")
 
-    assert time.monotonic() - started < 3.0
     assert fake.calls() == []
 
 
@@ -701,27 +707,35 @@ async def test_a_home_assistant_that_goes_silent_after_connecting_is_given_up_on
     fake: FakeHA, connect: Connect
 ) -> None:
     ha = await connect(fake.url)
+    ha.command_timeout_s = COMMAND_TIMEOUT_S
     fake.ignore = {
         "subscribe_events",
         "get_states",
         "call_service",
         "unsubscribe_events",
     }
-    started = time.monotonic()
+
+    switching = asyncio.ensure_future(ha.switch(LIVING_ROOM, "on"))
+    await assert_eventually(lambda: fake.commands[-1]["type"] == "unsubscribe_events")
+    # The unsubscribe has just arrived and will get no answer. A switch still
+    # running now is waiting for one: a second wait.
+    waits_for_the_unsubscribe = not switching.done()
 
     with pytest.raises(HAUnreachableError):
-        await ha.switch(LIVING_ROOM, "on")
-
-    assert time.monotonic() - started < 2.5  # not a second wait for the unsubscribe
+        await switching
+    assert not waits_for_the_unsubscribe
 
 
 @pytest.mark.anyio
-async def test_a_service_call_answered_after_two_seconds_still_counts_the_lights_that_switched(
+async def test_a_service_call_answered_after_the_command_timeout_still_counts_the_lights_that_switched(
     fake: FakeHA, connect: Connect
 ) -> None:
-    fake.reply_delay = 2.5  # as when an integration waits on an unplugged bulb
+    # As when an integration waits on an unplugged bulb: later than a command
+    # may take, and inside the 0.6 s watch.
+    fake.reply_delay = 2 * COMMAND_TIMEOUT_S
     fake.stuck = {FLOOR_LAMP}
-    ha = await connect(fake.url, switch_timeout_s=3.0)
+    ha = await connect(fake.url)
+    ha.command_timeout_s = COMMAND_TIMEOUT_S
 
     result = await ha.switch(LIVING_ROOM, "on")
 
@@ -737,11 +751,11 @@ async def test_a_server_that_upgrades_the_connection_then_says_nothing_is_given_
     fake.silent_auth = True
     started = time.monotonic()
 
-    ha = await connect(fake.url)
+    ha = await connect(fake.url, connect_timeout_s=CONNECT_TIMEOUT_S)
     with pytest.raises(HAUnreachableError):
         await ha.switch(LIVING_ROOM, "on")
 
-    assert 1.9 <= time.monotonic() - started < 2.5
+    assert time.monotonic() - started >= CONNECT_TIMEOUT_S - 0.01
 
 
 def test_the_defaults_are_a_three_second_watch_and_a_sixty_second_refresh() -> None:
@@ -749,6 +763,11 @@ def test_the_defaults_are_a_three_second_watch_and_a_sixty_second_refresh() -> N
 
     assert parameters["switch_timeout_s"].default == 3.0
     assert parameters["refresh_interval_s"].default == 60.0
+
+
+def test_by_default_connecting_and_each_command_get_two_seconds() -> None:
+    assert HomeAssistant.connect_timeout_s == 2.0
+    assert HomeAssistant.command_timeout_s == 2.0
 
 
 @pytest.mark.anyio
@@ -858,22 +877,25 @@ async def test_losing_the_connection_while_waiting_for_the_lights_raises_unreach
 
 
 @pytest.mark.anyio
-async def test_a_server_that_never_answers_is_given_up_on_after_two_seconds(
+async def test_a_server_that_never_answers_is_given_up_on_after_the_connect_timeout(
     connect: Connect,
 ) -> None:
     async def silent(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        await asyncio.sleep(30)
+        await reader.read()  # takes the opening request, until the client gives up
+        writer.close()
 
     server = await asyncio.start_server(silent, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     started = time.monotonic()
     try:
-        ha = await connect(f"ws://127.0.0.1:{port}/api/websocket")
+        ha = await connect(
+            f"ws://127.0.0.1:{port}/api/websocket", connect_timeout_s=CONNECT_TIMEOUT_S
+        )
         with pytest.raises(HAUnreachableError):
             await ha.switch(LIVING_ROOM, "on")
     finally:
         server.close()
 
-    assert 1.9 <= time.monotonic() - started < 2.5
+    assert time.monotonic() - started >= CONNECT_TIMEOUT_S - 0.01

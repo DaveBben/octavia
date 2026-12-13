@@ -21,8 +21,6 @@ from octavia.registry import Area, Light, Registry
 
 logger = logging.getLogger(__name__)
 
-_CONNECT_TIMEOUT_S = 2.0
-_COMMAND_TIMEOUT_S = 2.0
 _REGISTRY_EVENTS = (
     "area_registry_updated",
     "entity_registry_updated",
@@ -42,6 +40,11 @@ class SwitchResult:
 
 
 class HomeAssistant:
+    # Set on a client before connect() to change them. They are not constructor
+    # options because the constructor already takes the 5 arguments ruff allows.
+    connect_timeout_s = 2.0  # to open the connection and sign in, each attempt
+    command_timeout_s = 2.0  # for the answer to one command
+
     def __init__(
         self,
         url: str,
@@ -160,7 +163,7 @@ class HomeAssistant:
                     with contextlib.suppress(_RefusedError):
                         # No time limit of its own: switch_timeout_s bounds it, and
                         # Home Assistant answers only once the lights have tried.
-                        await self._command(call, timeout_s=None)
+                        await self._command(call, limited=False)
                     while pending:
                         apply(await events.get())
             # What arrived while the call was still running.
@@ -194,11 +197,11 @@ class HomeAssistant:
         async with websockets.connect(
             self._url,
             proxy=None,
-            open_timeout=_CONNECT_TIMEOUT_S,
+            open_timeout=self.connect_timeout_s,
             max_size=2**26,  # get_states of a whole house is over the 1 MiB default
             close_timeout=0.1,
         ) as ws:
-            async with asyncio.timeout(_CONNECT_TIMEOUT_S):
+            async with asyncio.timeout(self.connect_timeout_s):
                 await ws.recv()  # auth_required
                 await ws.send(json.dumps({"type": "auth", "access_token": self._token}))
                 if json.loads(await ws.recv())["type"] != "auth_ok":
@@ -275,9 +278,12 @@ class HomeAssistant:
         payload: dict[str, Any],
         *,
         msg_id: int | None = None,
-        timeout_s: float | None = _COMMAND_TIMEOUT_S,
+        limited: bool = True,
     ) -> Any:
-        """Send a command and return its result; HAUnreachableError when it cannot be done."""
+        """Send a command and return its result; HAUnreachableError when it cannot be done.
+
+        Waits `command_timeout_s` for the answer, or without limit when not `limited`.
+        """
         ws = self._ws
         if ws is None:
             raise HAUnreachableError("not connected to Home Assistant")
@@ -288,7 +294,7 @@ class HomeAssistant:
         self._pending[msg_id] = future
         try:
             await ws.send(json.dumps({"id": msg_id, **payload}))
-            async with asyncio.timeout(timeout_s):
+            async with asyncio.timeout(self.command_timeout_s if limited else None):
                 reply = await future
         except (websockets.ConnectionClosed, TimeoutError) as error:
             raise HAUnreachableError(f"no answer to {payload['type']}") from error
