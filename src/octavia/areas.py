@@ -13,7 +13,7 @@ from octavia.registry import Area, Registry
 THRESHOLD = 45.0
 
 
-_ONES = re.findall(
+_ONES: list[str] = re.findall(
     r"\w+",
     "zero one two three four five six seven eight nine ten eleven twelve thirteen "
     "fourteen fifteen sixteen seventeen eighteen nineteen",
