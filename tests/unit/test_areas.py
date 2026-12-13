@@ -273,3 +273,9 @@ def test_said_number_filters_candidates_before_scoring() -> None:  # AC-19 row 4
 def test_a_name_with_more_numbers_than_said_matches_nothing() -> None:  # AC-19 row 4
     r = reg([("f2", "Floor 2 Bedroom 2"), ("k", "Kitchen")], ["f2", "k"])
     assert resolve("bedroom 2", r) is None
+
+
+# already passing: the filter works per label (name or alias), not per area
+def test_a_labels_own_number_counts_not_the_areas_other_labels() -> None:  # AC-19 row 4
+    r = reg([("s", "Bedroom Suite"), ("r2", "Room 2")], ["s", "r2"], {"Den 2": "s"})
+    assert resolve("bedroom 2", r) == Area("r2", "Room 2")
