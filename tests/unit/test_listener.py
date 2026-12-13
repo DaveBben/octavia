@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator, Iterable
 
 import numpy as np
@@ -178,6 +179,7 @@ async def test_a_request_after_the_name_is_cut_at_15_seconds_too(
     speech = spans(range(10, 13), range(43, 400))
     heard, _ = stream(400, speech, [12], clock)
     first = await anext(heard)
+    await collect(heard)  # the one loop that reads the audio
 
     joined = await heard.follow_up(first)
 
@@ -253,6 +255,7 @@ async def test_no_request_is_waited_for_after_an_utterance_that_was_cut(
 ) -> None:
     heard, _ = stream(400, spans(range(10, 400)), [12], clock)
     first = await anext(heard)
+    await collect(heard)  # the one loop that reads the audio
 
     assert await heard.follow_up(first) is None
 
@@ -266,6 +269,7 @@ async def test_no_request_is_taken_when_the_cap_runs_out_during_the_wait(
     # (210) comes after it, though inside 5 s of the end of the first utterance.
     heard, _ = stream(400, spans(range(10, 150), range(210, 260)), [12], clock)
     first = await anext(heard)
+    await collect(heard)  # the one loop that reads the audio
 
     assert await heard.follow_up(first) is None
 
@@ -421,6 +425,7 @@ async def test_a_request_after_a_pause_is_joined_to_the_name(clock: FakeClock) -
     speech = spans(range(10, 13), range(43, 51), range(54, 61))
     heard, _ = stream(100, speech, [12], clock)
     first = await anext(heard)
+    await collect(heard)  # the one loop that reads the audio
 
     joined = await heard.follow_up(first)
 
@@ -437,6 +442,7 @@ async def test_a_request_just_inside_5_seconds_after_the_name_is_accepted(
     # 62 silent frames (4.96 s) after frame 19, then the request at 82-90.
     heard, _ = stream(120, spans(range(10, 13), range(82, 91)), [12], clock)
     first = await anext(heard)
+    await collect(heard)  # the one loop that reads the audio
 
     joined = await heard.follow_up(first)
 
@@ -449,6 +455,7 @@ async def test_a_request_after_5_seconds_is_not_waited_for(clock: FakeClock) -> 
     # 63 silent frames (5.04 s) after frame 19, then speech at 83.
     heard, _ = stream(120, spans(range(10, 13), range(83, 91)), [12], clock)
     first = await anext(heard)
+    await collect(heard)  # the one loop that reads the audio
 
     assert await heard.follow_up(first) is None
 
@@ -457,6 +464,7 @@ async def test_a_request_after_5_seconds_is_not_waited_for(clock: FakeClock) -> 
 async def test_no_request_before_the_stream_ends_gives_none(clock: FakeClock) -> None:
     heard, _ = stream(40, spans(range(10, 13)), [12], clock)
     first = await anext(heard)
+    await collect(heard)  # the one loop that reads the audio
 
     assert await heard.follow_up(first) is None
 
@@ -468,10 +476,9 @@ async def test_listening_goes_on_after_a_request_that_never_came(
     speech = spans(range(10, 13), range(100, 111))
     heard, _ = stream(130, speech, [12, 110], clock)
     first = await anext(heard)
+    later = await anext(heard)  # the one loop reads on, past the 5 s wait
+
     assert await heard.follow_up(first) is None
-
-    later = await anext(heard)
-
     assert numbers(later.audio) == list(range(100, 111))
 
 
@@ -483,10 +490,42 @@ async def test_the_wake_detector_still_sees_every_frame_while_it_waits(
     heard, wake = stream(80, speech, [12], clock)
     first = await anext(heard)
 
-    await heard.follow_up(first)
     await collect(heard)
+    await heard.follow_up(first)
 
     assert wake.fed == list(range(80))
+
+
+class LiveAudio(FakeAudio):
+    """FakeAudio that waits for each frame, as the real mic does, so two
+    readers of it would overlap."""
+
+    async def frames(self) -> AsyncIterator[Frame]:
+        async for audio in super().frames():
+            await asyncio.sleep(0)
+            yield audio
+
+
+@pytest.mark.anyio
+async def test_the_request_after_a_name_is_taken_while_the_loop_keeps_listening(
+    clock: FakeClock,
+) -> None:
+    # The name at 10-12, the request at 43-50, a second name at 70-80. The
+    # request is asked for while the loop is still reading, before it has
+    # reached the request (AC-20: the loop reads on while a request is handled).
+    speech = spans(range(10, 13), range(43, 51), range(70, 81))
+    wake = FakeWake([12, 80])
+    heard = utterances(LiveAudio(100, clock), wake, vad=vad_for(speech))
+    first = await anext(heard)
+    reading = asyncio.create_task(collect(heard))
+
+    joined = await heard.follow_up(first)
+    rest = await reading
+
+    assert joined is not None
+    assert numbers(joined.audio) == [10, 11, 12, *range(43, 51)]
+    assert [numbers(u.audio) for u in rest] == [list(range(70, 81))]
+    assert wake.fed == list(range(100))
 
 
 class FakeSilero:

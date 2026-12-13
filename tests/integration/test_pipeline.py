@@ -524,6 +524,107 @@ async def test_a_second_request_said_while_the_first_is_handled_is_done_after_it
     ]
 
 
+class PacedClip(ClipAudio):
+    """A clip whose clock is its own time, 80 ms a frame: what is said while
+    Octavia switches or replies arrives as she does it, as in the room."""
+
+    def __init__(self, clip: str) -> None:
+        super().__init__(clip)
+        self.now = 0.0
+        self.ended = False
+        self._tick = asyncio.Condition()
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def frames(self) -> AsyncIterator[Frame]:
+        async for frame in super().frames():
+            async with self._tick:
+                self.now += 0.08
+                self._tick.notify_all()
+            yield frame
+        async with self._tick:
+            self.ended = True
+            self._tick.notify_all()
+
+    async def until(self, at: float) -> None:
+        """Wait until the clip reaches `at` seconds, or ends."""
+        async with self._tick:
+            await self._tick.wait_for(lambda: self.now >= at or self.ended)
+
+
+class PacedPlayer(FakePlayer):
+    """Plays each phrase for as long as its WAV lasts, in the clip's time."""
+
+    def __init__(self, audio: PacedClip) -> None:
+        super().__init__()
+        self.audio = audio
+
+    async def play(self, wav: Path) -> None:
+        with wave.open(str(wav), "rb") as file:
+            seconds = file.getnframes() / file.getframerate()
+        self.playing = True
+        await self.audio.until(self.audio.now + seconds)
+        self.playing = False
+        self.ended_at = self.audio.now
+        await super().play(wav)
+
+
+@dataclass
+class SlowLights(FakeLights):
+    """The first switch takes until `done_at` seconds into the clip."""
+
+    audio: PacedClip | None = None
+    done_at: float = 0.0
+
+    async def switch(
+        self, entity_ids: list[str], state: Literal["on", "off"]
+    ) -> SwitchResult:
+        if self.audio is not None:
+            await self.audio.until(self.done_at)
+            self.audio = None
+        return await super().switch(entity_ids, state)
+
+
+async def test_a_name_said_while_the_first_request_is_still_switching_is_not_dropped(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # "Octavia, turn on the living room." ends at 3.0 s; "Octavia, turn off the
+    # kitchen." is said at 4.2-5.9 s, while the first is still switching (to
+    # 6.0 s). Its reply then plays, and the wake detector's quiet time after a
+    # reply counts in the clip's time.
+    audio = PacedClip("two_requests")
+    monkeypatch.setattr("octavia.wake.monotonic", audio)
+    player = PacedPlayer(audio)
+    lights = SlowLights(
+        states(living_room="off", kitchen="on"), audio=audio, done_at=6.0
+    )
+    model = FakeModel("ok")
+    interpreter = Interpreter(
+        LLM_URL, config.model, transport=httpx.MockTransport(model.handle)
+    )
+    speech = FakeSpeechToText("two_requests", "ok")
+    async with serve(speech.handle, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        outside = Outside(
+            audio, player, Transcriber(f"ws://127.0.0.1:{port}/"), interpreter, lights
+        )
+        try:
+            async with asyncio.timeout(
+                5
+            ):  # a listener that stops while switching hangs
+                await run(config, outside)
+        finally:
+            await interpreter.aclose()
+
+    assert lights.states == states(living_room="on", kitchen="off")
+    assert player.played == ["success", "success"]
+    assert speech.sent == [
+        "Octavia, turn on the living room.",
+        "Octavia, turn off the kitchen.",
+    ]
+
+
 # Shutting down
 
 

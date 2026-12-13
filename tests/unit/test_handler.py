@@ -986,6 +986,28 @@ async def test_a_reply_that_fails_to_play_is_logged_and_the_next_request_is_hand
 
 
 @pytest.mark.anyio
+async def test_the_queue_counts_each_request_done_once_handled_even_a_failed_one() -> (
+    None
+):
+    """The wiring waits on queue.join() to stop once the mic's audio has ended."""
+    w = world(["Octavia, turn on the living room", "Octavia, turn off the kitchen"])
+    w.player.fails = 1
+    queue: asyncio.Queue[Utterance] = asyncio.Queue()
+    queue.put_nowait(utterance(1))
+    queue.put_nowait(utterance(2))
+    runner = asyncio.create_task(w.handler.run(queue))
+    joined = asyncio.create_task(queue.join())
+    try:
+        done, _ = await asyncio.wait({joined}, timeout=2)
+        assert joined in done, "queue.join() never returned"
+        assert len(w.log.entries) == 2
+    finally:
+        joined.cancel()
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+
+@pytest.mark.anyio
 async def test_a_request_that_fails_before_its_reply_is_still_logged() -> None:
     """Design: one log line per request after the gate, even one lost to a fault."""
     w = world(["Octavia"])
