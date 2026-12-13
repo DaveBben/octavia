@@ -32,7 +32,14 @@ from octavia.intent import Interpreter
 from octavia.registry import Area, Light, Registry
 from octavia.stt import Transcriber
 
-pytestmark = [pytest.mark.integration, pytest.mark.anyio]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.anyio,
+    # openWakeWord asks onnxruntime for CUDA first; no machine that runs these has it.
+    pytest.mark.filterwarnings(
+        "ignore:Specified provider 'CUDAExecutionProvider' is not in available provider names"
+    ),
+]
 
 ROOT = Path(__file__).resolve().parents[2]
 CLIPS = ROOT / "tests" / "fixtures" / "clips"
