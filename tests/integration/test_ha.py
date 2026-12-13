@@ -900,3 +900,48 @@ async def test_a_server_that_never_answers_is_given_up_on_after_the_connect_time
         server.close()
 
     assert time.monotonic() - started >= CONNECT_TIMEOUT_S - 0.01
+
+
+# --- AC-11 at boot: Home Assistant down since Octavia started ----------------
+
+
+@pytest.mark.anyio
+async def test_the_registry_counts_as_read_only_once_home_assistant_has_answered(
+    fake: FakeHA, connect: Connect
+) -> None:
+    await fake.stop()
+    ha = await connect(fake.url)
+
+    assert ha.registry_read is False
+    assert ha.registry == Registry()
+
+    await fake.start()
+    await assert_eventually(lambda: ha.registry_read)
+    assert ordered(ha.registry) == ordered(living_room_registry())
+
+
+@pytest.mark.anyio
+async def test_a_registry_once_read_stays_read_while_home_assistant_is_down(
+    fake: FakeHA, connect: Connect
+) -> None:
+    ha = await connect(fake.url)
+    assert ha.registry_read is True
+
+    await fake.stop()
+    with pytest.raises(HAUnreachableError):
+        await ha.switch(LIVING_ROOM, "on")
+
+    assert ha.registry_read is True
+
+
+@pytest.mark.anyio
+async def test_signing_in_without_the_registry_answered_is_not_a_registry_read(
+    fake: FakeHA, connect: Connect, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # already passing: setting registry_read on sign-in rather than on the read fails it.
+    monkeypatch.setattr(HomeAssistant, "command_timeout_s", COMMAND_TIMEOUT_S)
+    fake.ignore = {"config/area_registry/list"}  # restarting: signs in, lists nothing
+
+    ha = await connect(fake.url)
+
+    assert ha.registry_read is False

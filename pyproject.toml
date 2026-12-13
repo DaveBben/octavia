@@ -165,12 +165,22 @@ ignore_missing_imports = true
 #                  Imports exceptions.
 #   ha.py          Home Assistant client: reads the registry, switches lights.
 #                  Imports exceptions, registry.
+#   intent.py      Transcript -> intents, by the language model. Imports exceptions.
+#   rules.py       Plain requests -> intents, without the model. Imports intent,
+#                  registry.
+#   phrases.py     The reply phrases and their WAVs. Imports nothing first-party.
+#   log.py         The request log, JSONL by day. Imports nothing first-party.
+#   handler.py     One request at a time, from utterance to reply and log line.
+#                  Imports listener, gate, rules, intent, areas, ha, phrases, log,
+#                  registry, exceptions; the others only through small protocols.
 #
 # Allowed dependencies, and nothing else:
 #   __main__ -> logger, exceptions
 #   <your module> -> logger, exceptions
 #   listener -> wake -> audio
-#   areas, ha -> registry
+#   rules -> intent
+#   areas, ha, rules -> registry
+#   handler -> listener, gate, rules, intent, areas, ha, phrases, log, registry
 #
 # Adding an import that crosses a boundary means changing a contract here, not
 # routing around one. Each contract's `name` is the rule in plain English, so
@@ -189,9 +199,10 @@ containers = ["octavia"]
 exhaustive = true
 layers = [
     "__main__",
-    "listener",
-    "wake",
-    "areas | audio | config | gate | ha | stt",
+    "handler",
+    "listener | rules",
+    "wake | intent",
+    "areas | audio | config | gate | ha | log | phrases | stt",
     "logger",
     "exceptions | registry",
 ]
@@ -215,8 +226,8 @@ source_paths = ["src/"]
 # mutmut runs the tests inside mutants/, a copy holding only src/ and tests/.
 # A test that reads any other file, such as a config file in the repository
 # root, fails there until that file is named here.
-# tests/unit/test_config.py reads octavia.toml.
-also_copy = ["octavia.toml"]
+# tests/unit/test_config.py reads octavia.toml; tests/unit/test_phrases.py the WAVs.
+also_copy = ["octavia.toml", "assets/phrases"]
 
 [tool.vulture]
 # vulture_whitelist.py holds the confirmed false positives. Without it the

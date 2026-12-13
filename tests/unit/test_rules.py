@@ -12,24 +12,24 @@ from octavia.registry import Area, Light, Registry
 from octavia.rules import parse
 
 REGISTRY = Registry(
-    areas=[
+    areas=(
         Area("lr", "Living Room"),
         Area("k", "Kitchen"),
         Area("ki", "Kitchen Island"),
         Area("b", "Bedroom"),
         Area("o", "Office", ("study",)),
         Area("g", "Garden"),
-    ],
-    lights=[Light(f"light.{i}", i) for i in ("lr", "k", "ki", "b", "o", "g")],
+    ),
+    lights=tuple(Light(f"light.{i}", i) for i in ("lr", "k", "ki", "b", "o", "g")),
 )
 
 
 def on(*areas: str) -> SwitchAreas:
-    return SwitchAreas(list(areas), "on")
+    return SwitchAreas(tuple(areas), "on")
 
 
 def off(*areas: str) -> SwitchAreas:
-    return SwitchAreas(list(areas), "off")
+    return SwitchAreas(tuple(areas), "off")
 
 
 # --- the requests it takes: AC-1, 2, 13, 14, 18 ---
@@ -118,8 +118,8 @@ def test_several_areas_in_one_request(said: str, expected: list[Intent]) -> None
 
 def test_an_area_whose_own_name_has_and_in_it_is_one_area() -> None:
     registry = Registry(
-        areas=[Area("kd", "Kitchen and Dining"), Area("k", "Kitchen")],
-        lights=[Light("light.kd", "kd"), Light("light.k", "k")],
+        areas=(Area("kd", "Kitchen and Dining"), Area("k", "Kitchen")),
+        lights=(Light("light.kd", "kd"), Light("light.k", "k")),
     )
 
     assert parse("octavia turn on the kitchen and dining", registry) == [
@@ -131,13 +131,13 @@ def test_with_an_area_named_with_and_in_it_a_list_of_areas_is_left_to_the_model(
     None
 ):  # "kitchen and dining and the bedroom" could be 3 areas or 2
     registry = Registry(
-        areas=[
+        areas=(
             Area("k", "Kitchen"),
             Area("d", "Dining"),
             Area("kd", "Kitchen and Dining"),
             Area("b", "Bedroom"),
-        ],
-        lights=[Light(f"light.{i}", i) for i in ("k", "d", "kd", "b")],
+        ),
+        lights=tuple(Light(f"light.{i}", i) for i in ("k", "d", "kd", "b")),
     )
 
     assert (
@@ -202,7 +202,7 @@ def test_lights_or_all_with_a_room_named_is_never_taken_as_here_or_all(
 
 
 def test_an_area_the_registry_lacks_is_not_taken_from_another_registry() -> None:
-    only_kitchen = Registry(areas=[Area("k", "Kitchen")], lights=[Light("l", "k")])
+    only_kitchen = Registry(areas=(Area("k", "Kitchen"),), lights=(Light("l", "k"),))
 
     assert parse("octavia turn on the living room", only_kitchen) is None
     assert parse("octavia turn on the kitchen", only_kitchen) == [on("kitchen")]
@@ -236,10 +236,10 @@ def test_any_area_name_with_the_wake_word_first_middle_or_last(
     name: str, state: Literal["on", "off"], template: str
 ) -> None:
     registry = Registry(
-        areas=[Area("x", name.title()), Area("y", "Other Place")],
-        lights=[Light("light.x", "x")],
+        areas=(Area("x", name.title()), Area("y", "Other Place")),
+        lights=(Light("light.x", "x"),),
     )
 
     said = template.format(state=state, name=name)
 
-    assert parse(said, registry) == [SwitchAreas([name], state)]
+    assert parse(said, registry) == [SwitchAreas((name,), state)]

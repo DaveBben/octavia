@@ -60,6 +60,7 @@ class HomeAssistant:
         self._refresh_interval_s = refresh_interval_s
         self._reconnect_delay_s = reconnect_delay_s
         self._registry = Registry()
+        self._registry_read = False
         self._ws: ClientConnection | None = None
         self._ids = itertools.count(1)
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
@@ -72,6 +73,11 @@ class HomeAssistant:
     def registry(self) -> Registry:
         """The last registry read; it stays while Home Assistant is down."""
         return self._registry
+
+    @property
+    def registry_read(self) -> bool:
+        """Whether the registry has been read from Home Assistant at least once."""
+        return self._registry_read
 
     async def connect(self) -> None:
         """Start the background connection and wait for its first attempt.
@@ -271,6 +277,7 @@ class HomeAssistant:
             )
             + yaml_lights,
         )
+        self._registry_read = True
 
     # ruff: disable[ANN401]  (the JSON Home Assistant answers with)
     async def _command(

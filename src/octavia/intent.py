@@ -7,19 +7,16 @@ from typing import Any, Literal
 
 import httpx
 
-from octavia.exceptions import OctaviaError
+# Re-exported: callers that know the error as intent.py's still find it here.
+from octavia.exceptions import ModelUnavailableError as ModelUnavailableError
 
 # Past this, from sending the request to the complete answer, the caller is told (AC-21).
 TIMEOUT_S = 2.0
 
 
-class ModelUnavailableError(OctaviaError):
-    """Raised when the model fails, answers badly, or takes longer than it may."""
-
-
 @dataclass(frozen=True)
 class SwitchAreas:
-    areas: list[str]  # as said, or "ALL" or "HERE"
+    areas: tuple[str, ...]  # as said, or "ALL" or "HERE"
     state: Literal["on", "off"]
 
 
@@ -164,9 +161,11 @@ class Interpreter:
         model: str,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
+        timeout_s: float = TIMEOUT_S,
     ) -> None:
         self._url = f"{llm_url}/chat/completions"
         self._model = model
+        self._timeout_s = timeout_s
         # No proxy: the transcript goes to the AI server directly, never via one (AC-16).
         self._client = httpx.AsyncClient(trust_env=False, transport=transport)
 
@@ -177,7 +176,7 @@ class Interpreter:
         """What `transcript` asks for: one SwitchAreas per tool call, else one intent.
 
         Raises ModelUnavailableError when the server fails, answers badly, or
-        takes over TIMEOUT_S.
+        takes over `timeout_s`.
         """
         body = {
             "model": self._model,
@@ -188,7 +187,7 @@ class Interpreter:
             "messages": [*_PREFIX, _user(transcript, areas)],
         }
         try:
-            async with asyncio.timeout(TIMEOUT_S):
+            async with asyncio.timeout(self._timeout_s):
                 response = await self._client.post(self._url, json=body)
             response.raise_for_status()
             message = response.json()["choices"][0]["message"]
@@ -196,6 +195,8 @@ class Interpreter:
                 return [_switch(call) for call in message["tool_calls"]]
             word = (message.get("content") or "").strip().strip(".").upper()
             return [_WORDS[word]]
+        except ModelUnavailableError:
+            raise
         except Exception as error:
             raise ModelUnavailableError(
                 f"the model failed or ran out of time: {error!r}"
@@ -215,4 +216,4 @@ def _switch(call: dict[str, Any]) -> SwitchAreas:
         and state in ("on", "off")
     ):
         raise ModelUnavailableError(f"bad arguments {arguments!r}")
-    return SwitchAreas(areas, state)
+    return SwitchAreas(tuple(areas), state)

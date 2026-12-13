@@ -1,0 +1,1122 @@
+"""The handler: one request from utterance to one reply and one log line, with fakes."""
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal
+
+import numpy as np
+import numpy.typing as npt
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from octavia.exceptions import HAUnreachableError, TranscriptionError
+from octavia.ha import SwitchResult
+from octavia.handler import Handler
+from octavia.intent import (
+    Intent,
+    ModelUnavailableError,
+    NoRequest,
+    NotAddressed,
+    SwitchAreas,
+    Unsupported,
+)
+from octavia.listener import Utterance
+from octavia.log import RequestLog
+from octavia.registry import Area, Light, Registry
+
+LIVING_ROOM = ("light.lr_shelf", "light.lr_ceiling", "light.lr_lamp", "light.lr_floor")
+KITCHEN = ("light.k_pendant", "light.k_lamp")
+BEDROOM = ("light.b_bedside", "light.b_ceiling", "light.b_wardrobe")
+PORCH = "light.porch"  # an outdoor light in no area
+
+# Unsorted, areas interleaved, and a room with no lights (AC-9).
+REGISTRY = Registry(
+    areas=(
+        Area("kitchen", "Kitchen"),
+        Area("living_room", "Living Room"),
+        Area("bathroom", "Bathroom"),
+        Area("bedroom", "Bedroom"),
+    ),
+    lights=(
+        Light(LIVING_ROOM[0], "living_room"),
+        Light(KITCHEN[0], "kitchen"),
+        Light(PORCH, None),
+        Light(LIVING_ROOM[1], "living_room"),
+        Light(BEDROOM[0], "bedroom"),
+        Light(LIVING_ROOM[2], "living_room"),
+        Light(KITCHEN[1], "kitchen"),
+        Light(BEDROOM[1], "bedroom"),
+        Light(LIVING_ROOM[3], "living_room"),
+        Light(BEDROOM[2], "bedroom"),
+    ),
+)
+AREA_NAMES = ["Kitchen", "Living Room", "Bathroom", "Bedroom"]
+EVERY_LIGHT = (*LIVING_ROOM, *KITCHEN, *BEDROOM, PORCH)
+# The wall-clock time when the fake monotonic clock reads 0.
+WALL_AT_ZERO = datetime(2026, 12, 20, 19, 0, 31, 981_000, tzinfo=UTC)
+
+
+def utterance(n: int = 1) -> Utterance:
+    """Audio that says which utterance it is, so the fakes can tell them apart."""
+    return Utterance(np.full(1_600, n, dtype=np.int16), detected_at=10.0, ended_at=12.0)
+
+
+@dataclass
+class FakeClock:
+    t: float = 0.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+@dataclass
+class FakeTranscriber:
+    """Answers each call with the next item: text, or an error to raise."""
+
+    answers: list[str | Exception]
+    clock: FakeClock
+    takes_s: float = 0.0
+    heard: list[npt.NDArray[np.int16]] = field(default_factory=list)
+
+    async def transcribe(self, audio: npt.NDArray[np.int16]) -> str:
+        self.heard.append(audio)
+        self.clock.t += self.takes_s
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+@dataclass
+class FakeInterpreter:
+    """What the model makes of each transcript it is given; an error to raise."""
+
+    answers: dict[str, list[Intent] | Exception]
+    clock: FakeClock
+    takes_s: float = 0.0
+    asked: list[tuple[str, list[str]]] = field(default_factory=list)
+    meanwhile: Callable[[], None] | None = None  # what happens while the model thinks
+
+    async def interpret(self, transcript: str, areas: list[str]) -> list[Intent]:
+        self.asked.append((transcript, areas))
+        self.clock.t += self.takes_s
+        if self.meanwhile is not None:
+            self.meanwhile()
+        answer = self.answers[transcript]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+@dataclass
+class FakeLights:
+    """Home Assistant: the lights' states, which of them don't respond, and if it is up."""
+
+    states: dict[str, str]
+    clock: FakeClock
+    unresponsive: set[str] = field(default_factory=set)
+    reachable: bool = True
+    down_from_call: int | None = None  # this call and the ones after it fail
+    takes_s: float = 0.0
+    registry: Registry = REGISTRY
+    registry_read: bool = True  # False: down since Octavia started
+    calls: list[tuple[list[str], str]] = field(default_factory=list)
+    # When set, the first switch waits for it; `switching` is set when it starts.
+    hold: asyncio.Event | None = None
+    switching: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def switch(
+        self, entity_ids: list[str], state: Literal["on", "off"]
+    ) -> SwitchResult:
+        self.calls.append((list(entity_ids), state))
+        self.switching.set()
+        if self.hold is not None:
+            await self.hold.wait()
+            self.hold = None
+        self.clock.t += self.takes_s
+        if not self.reachable or len(self.calls) >= (self.down_from_call or 1e9):
+            raise HAUnreachableError("Home Assistant is down")
+        already = [e for e in entity_ids if self.states[e] == state]
+        dead = [e for e in entity_ids if e in self.unresponsive and e not in already]
+        changed = [e for e in entity_ids if e not in already and e not in dead]
+        for e in changed:
+            self.states[e] = state
+        return SwitchResult(tuple(changed), tuple(already), tuple(dead))
+
+
+@dataclass
+class FakePlayer:
+    clock: FakeClock
+    played: list[Path] = field(default_factory=list)
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+    expected: int = 1
+    fails: int = 0  # this many plays, the first ones, raise as a lost sink would
+
+    async def play(self, wav: Path) -> None:
+        self.played.append(wav)
+        self.clock.t += 0.4  # a reply takes time: it is not part of the timings
+        if len(self.played) >= self.expected:
+            self.done.set()
+        if len(self.played) <= self.fails:
+            raise OSError("the speaker sink is gone")
+
+
+@dataclass
+class FakeLog:
+    entries: list[RequestLog] = field(default_factory=list)
+
+    def record(self, entry: RequestLog) -> None:
+        self.entries.append(entry)
+
+
+@dataclass
+class FakeFollowUp:
+    """The listener's wait after a bare name: the next utterance, or None for silence."""
+
+    then: Utterance | None
+    asked: list[Utterance] = field(default_factory=list)
+    clock: FakeClock | None = None  # when set, moved on to `returns_at`
+    returns_at: float = 0.0
+
+    async def __call__(self, utt: Utterance) -> Utterance | None:
+        self.asked.append(utt)
+        if self.clock is not None:
+            self.clock.t = self.returns_at
+        return self.then
+
+
+@dataclass
+class World:
+    handler: Handler
+    transcriber: FakeTranscriber
+    interpreter: FakeInterpreter
+    lights: FakeLights
+    player: FakePlayer
+    log: FakeLog
+    follow_up: FakeFollowUp
+
+    def said(self) -> list[str]:
+        return [path.name for path in self.player.played]
+
+
+def all_off() -> dict[str, str]:
+    return dict.fromkeys(EVERY_LIGHT, "off")
+
+
+def world(
+    transcripts: list[str | Exception],
+    *,
+    model: dict[str, list[Intent] | Exception] | None = None,
+    states: dict[str, str] | None = None,
+    speaker_area_id: str = "living_room",
+    follow_up: Utterance | None = None,
+    **lights: Any,
+) -> World:
+    clock = FakeClock(100.0)
+    transcriber = FakeTranscriber(transcripts, clock)
+    interpreter = FakeInterpreter(model or {}, clock)
+    fake_lights = FakeLights(states or all_off(), clock, **lights)
+    player = FakePlayer(clock)
+    log = FakeLog()
+    wait = FakeFollowUp(follow_up)
+    handler = Handler(
+        transcriber=transcriber,
+        interpreter=interpreter,
+        lights=fake_lights,
+        player=player,
+        log=log,
+        follow_up=wait,
+        speaker_area_id=speaker_area_id,
+        phrases_dir=Path("/phrases"),
+        clock=clock,
+        wall=lambda: WALL_AT_ZERO + timedelta(seconds=clock.t),
+    )
+    return World(handler, transcriber, interpreter, fake_lights, player, log, wait)
+
+
+def states_of(w: World, entity_ids: tuple[str, ...] | list[str]) -> list[str]:
+    return [w.lights.states[e] for e in entity_ids]
+
+
+def with_on(*entity_ids: str) -> dict[str, str]:
+    return all_off() | dict.fromkeys(entity_ids, "on")
+
+
+def on(*areas: str) -> SwitchAreas:
+    return SwitchAreas(tuple(areas), "on")
+
+
+def off(*areas: str) -> SwitchAreas:
+    return SwitchAreas(tuple(areas), "off")
+
+
+# --- AC-1 and the plain path: rules first, the model only when they can't ---
+
+
+@pytest.mark.anyio
+async def test_a_plain_request_switches_its_area_and_plays_the_success_sound() -> None:
+    w = world(["Octavia, turn on the living room"])
+
+    await w.handler.handle(utterance())
+
+    assert w.lights.calls == [(list(LIVING_ROOM), "on")]
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
+    assert states_of(w, KITCHEN) == ["off"] * 2
+    assert w.said() == ["success.wav"]
+    assert w.player.played[0].parent == Path("/phrases")
+    # A plain request never waits on the model.
+    assert w.interpreter.asked == []
+
+
+@pytest.mark.anyio
+async def test_a_request_the_rules_cant_read_goes_to_the_model_with_the_area_names() -> (
+    None
+):
+    said = "Octavia, could you get the bedroom going, lights off"
+    w = world([said], model={said: [off("bedroom")]}, states=with_on(*BEDROOM))
+
+    await w.handler.handle(utterance())
+
+    assert w.interpreter.asked == [(said, AREA_NAMES)]
+    assert states_of(w, BEDROOM) == ["off"] * 3
+    assert w.said() == ["success.wav"]
+
+
+@pytest.mark.anyio
+async def test_the_utterances_own_audio_is_transcribed() -> None:
+    w = world(["Octavia, turn on the kitchen"])
+    utt = utterance(7)
+
+    await w.handler.handle(utt)
+
+    assert len(w.transcriber.heard) == 1
+    assert w.transcriber.heard[0] is utt.audio
+
+
+# --- AC-6: woke but heard no request ---
+
+
+@pytest.mark.anyio
+async def test_a_hit_with_no_octavia_in_the_transcript_is_silent_and_logged_without_it() -> (
+    None
+):
+    w = world(["Olivia, turn on the living room"])
+
+    outcome = await w.handler.handle(utterance())
+
+    assert outcome is None
+    assert w.said() == []
+    assert w.lights.calls == []
+    assert w.interpreter.asked == []
+    assert len(w.log.entries) == 1
+    entry = w.log.entries[0]
+    assert entry.addressed is False
+    assert entry.transcript is None
+    assert entry.outcome is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bare", ["Octavia…", "octavia?", "Octavia, Octavia…"])
+async def test_a_bare_name_then_5_seconds_of_silence_says_didnt_catch(
+    bare: str,
+) -> None:
+    w = world([bare], follow_up=None)
+    utt = utterance()
+
+    outcome = await w.handler.handle(utt)
+
+    assert w.follow_up.asked == [utt]
+    assert outcome == "didnt_catch"
+    assert w.said() == ["didnt_catch.wav"]
+    assert w.lights.calls == []
+    assert w.log.entries[0].outcome == "DIDNT_CATCH"
+
+
+@pytest.mark.anyio
+async def test_a_bare_name_then_the_request_within_5_seconds_works_as_ac1() -> None:
+    first, second = utterance(1), utterance(2)
+    w = world(["Octavia…", "Octavia… turn on the living room"], follow_up=second)
+
+    await w.handler.handle(first)
+
+    assert w.follow_up.asked == [first]
+    assert w.transcriber.heard[1] is second.audio
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
+    assert w.said() == ["success.wav"]
+    assert w.log.entries[0].transcript == "Octavia… turn on the living room"
+
+
+@pytest.mark.anyio
+async def test_a_bare_name_twice_says_didnt_catch_without_waiting_again() -> None:
+    w = world(["Octavia", "Octavia."], follow_up=utterance(2))
+
+    await w.handler.handle(utterance(1))
+
+    assert len(w.follow_up.asked) == 1
+    assert w.said() == ["didnt_catch.wav"]
+    assert w.lights.calls == []
+
+
+@pytest.mark.anyio
+async def test_a_request_said_without_the_name_after_a_bare_name_is_still_heard() -> (
+    None
+):
+    """Decided myself: the follow-up's transcript need not repeat "Octavia"."""
+    w = world(["Octavia", "turn on the kitchen"], follow_up=utterance(2))
+
+    await w.handler.handle(utterance(1))
+
+    assert states_of(w, KITCHEN) == ["on"] * 2
+    assert w.said() == ["success.wav"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "said", ["Octavia, turn on the mmhm", "Octavia, turn off the uh hmm bedroom thing"]
+)
+async def test_a_garbled_request_says_didnt_catch_and_changes_nothing(
+    said: str,
+) -> None:
+    w = world([said], model={said: [NoRequest()]}, states=with_on(*BEDROOM))
+
+    outcome = await w.handler.handle(utterance())
+
+    assert outcome == "didnt_catch"
+    assert w.said() == ["didnt_catch.wav"]
+    assert w.lights.calls == []
+    assert w.follow_up.asked == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "said", ["did Octavia turn the lights off?", "Octavia is great"]
+)
+async def test_talk_about_octavia_is_silent_and_changes_nothing(said: str) -> None:
+    w = world([said], model={said: [NotAddressed()]})
+
+    outcome = await w.handler.handle(utterance())
+
+    assert outcome is None
+    assert w.said() == []
+    assert w.lights.calls == []
+    assert len(w.log.entries) == 1
+    entry = w.log.entries[0]
+    assert entry.addressed is True
+    assert entry.transcript == said
+    assert entry.outcome is None
+
+
+# --- The other replies in the state diagram ---
+
+
+@pytest.mark.anyio
+async def test_an_unsupported_request_says_couldnt() -> None:
+    said = "Octavia, dim the living room"
+    w = world([said], model={said: [Unsupported()]}, states=with_on(*LIVING_ROOM))
+
+    assert await w.handler.handle(utterance()) == "couldnt"
+    assert w.said() == ["couldnt.wav"]
+    assert w.lights.calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("area", ["attic", "bathroom"])
+async def test_an_unknown_area_or_one_with_no_lights_says_couldnt(area: str) -> None:
+    said = f"Octavia, put the {area} on"
+    w = world([said], model={said: [on(area)]})
+
+    assert await w.handler.handle(utterance()) == "couldnt"
+    assert w.lights.calls == []
+
+
+@pytest.mark.anyio
+async def test_home_assistant_unreachable_says_cant_reach_it() -> None:
+    w = world(["Octavia, turn on the living room"], reachable=False)
+
+    assert await w.handler.handle(utterance()) == "cant_reach_ha"
+    assert w.said() == ["cant_reach_ha.wav"]
+    assert states_of(w, LIVING_ROOM) == ["off"] * 4
+
+
+@pytest.mark.anyio
+async def test_a_light_that_does_not_respond_says_some_lights_and_no_success() -> None:
+    w = world(["Octavia, turn on the living room"], unresponsive={LIVING_ROOM[3]})
+
+    assert await w.handler.handle(utterance()) == "some_lights"
+    assert w.said() == ["some_lights.wav"]
+    assert states_of(w, LIVING_ROOM) == ["on", "on", "on", "off"]
+    assert w.log.entries[0].unresponsive == [LIVING_ROOM[3]]
+
+
+# --- AC-12: already in the asked state ---
+
+
+@pytest.mark.anyio
+async def test_all_four_already_on_says_already_on() -> None:
+    w = world(["Octavia, turn on the living room"], states=with_on(*LIVING_ROOM))
+
+    assert await w.handler.handle(utterance()) == "already_on"
+    assert w.said() == ["already_on.wav"]
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
+
+
+@pytest.mark.anyio
+async def test_two_of_four_on_turns_the_other_two_on_with_the_success_sound() -> None:
+    w = world(
+        ["Octavia, turn on the living room"],
+        states=with_on(LIVING_ROOM[0], LIVING_ROOM[2]),
+    )
+
+    assert await w.handler.handle(utterance()) == "success"
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
+
+
+@pytest.mark.anyio
+async def test_all_four_already_off_says_already_off() -> None:
+    w = world(["Octavia, turn off the living room"], states=with_on(*KITCHEN))
+
+    assert await w.handler.handle(utterance()) == "already_off"
+    assert w.said() == ["already_off.wav"]
+    assert states_of(w, KITCHEN) == ["on"] * 2
+
+
+@pytest.mark.anyio
+async def test_the_kitchen_already_on_says_already_on() -> None:
+    w = world(["Octavia, kitchen lights on"], states=with_on(*KITCHEN, *BEDROOM))
+
+    assert await w.handler.handle(utterance()) == "already_on"
+
+
+@pytest.mark.anyio
+async def test_some_already_on_and_one_unresponsive_says_some_lights() -> None:
+    w = world(
+        ["Octavia, turn on the living room"],
+        states=with_on(*LIVING_ROOM[:3]),
+        unresponsive={LIVING_ROOM[3]},
+    )
+
+    assert await w.handler.handle(utterance()) == "some_lights"
+
+
+# --- AC-13: all the lights in the house ---
+
+
+@pytest.mark.anyio
+async def test_all_the_lights_off_turns_off_every_light_even_in_no_area() -> None:
+    w = world(
+        ["Octavia, turn off all the lights"],
+        states=with_on(*LIVING_ROOM, *KITCHEN, PORCH),
+    )
+
+    assert await w.handler.handle(utterance()) == "success"
+    assert sorted(w.lights.calls[0][0]) == sorted(EVERY_LIGHT)
+    assert set(w.lights.states.values()) == {"off"}
+    assert w.log.entries[0].intents == [{"areas": ["ALL"], "state": "off"}]
+
+
+@pytest.mark.anyio
+async def test_everything_on_turns_on_every_light() -> None:
+    w = world(["Octavia, everything on"], states=with_on(KITCHEN[1]))
+
+    assert await w.handler.handle(utterance()) == "success"
+    assert set(w.lights.states.values()) == {"on"}
+
+
+@pytest.mark.anyio
+async def test_all_the_lights_already_off_says_already_off() -> None:
+    """Decided myself: "all the lights" is one target, so AC-12's reply holds for it."""
+    w = world(["Octavia, turn off all the lights"])
+
+    assert await w.handler.handle(utterance()) == "already_off"
+
+
+# --- AC-14: no room named means the speaker's room ---
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "said", ["Octavia, lights off in here", "Octavia, turn off the lights"]
+)
+async def test_no_room_named_switches_only_the_speakers_room(said: str) -> None:
+    w = world([said], states=with_on(*LIVING_ROOM, *KITCHEN))
+
+    assert await w.handler.handle(utterance()) == "success"
+    assert states_of(w, LIVING_ROOM) == ["off"] * 4
+    assert states_of(w, KITCHEN) == ["on"] * 2
+    assert w.log.entries[0].intents == [{"areas": ["living_room"], "state": "off"}]
+
+
+@pytest.mark.anyio
+async def test_the_speakers_room_is_whichever_area_the_owner_set() -> None:
+    w = world(
+        ["Octavia, turn off the lights"],
+        states=with_on(*LIVING_ROOM, *BEDROOM),
+        speaker_area_id="bedroom",
+    )
+
+    assert await w.handler.handle(utterance()) == "success"
+    assert states_of(w, BEDROOM) == ["off"] * 3
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "speaker_area_id",
+    [
+        "",  # not set
+        "study",  # no longer in Home Assistant
+        "bathroom",  # decided myself: an area with no lights, as AC-9
+    ],
+)
+async def test_no_usable_speakers_room_says_couldnt_and_changes_nothing(
+    speaker_area_id: str,
+) -> None:
+    w = world(
+        ["Octavia, turn off the lights"],
+        states=with_on(*LIVING_ROOM, *KITCHEN),
+        speaker_area_id=speaker_area_id,
+    )
+
+    assert await w.handler.handle(utterance()) == "couldnt"
+    assert w.lights.calls == []
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
+
+
+# --- AC-18: several areas in one request, one reply, the worst outcome ---
+
+
+@pytest.mark.anyio
+async def test_two_areas_on_in_one_request_switch_both_with_one_success_sound() -> None:
+    w = world(["Octavia, turn on the living room and the kitchen"])
+
+    assert await w.handler.handle(utterance()) == "success"
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
+    assert states_of(w, KITCHEN) == ["on"] * 2
+    assert states_of(w, BEDROOM) == ["off"] * 3
+    assert w.said() == ["success.wav"]
+
+
+@pytest.mark.anyio
+async def test_one_area_on_and_another_off_in_one_request_with_one_success_sound() -> (
+    None
+):
+    w = world(["Octavia, living room on and kitchen off"], states=with_on(*KITCHEN))
+
+    assert await w.handler.handle(utterance()) == "success"
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
+    assert states_of(w, KITCHEN) == ["off"] * 2
+    assert w.said() == ["success.wav"]
+    assert w.log.entries[0].intents == [
+        {"areas": ["living_room"], "state": "on"},
+        {"areas": ["kitchen"], "state": "off"},
+    ]
+
+
+@pytest.mark.anyio
+async def test_an_unknown_area_says_couldnt_but_the_known_one_is_switched() -> None:
+    said = "Octavia, turn on the living room and the attic"
+    w = world([said], model={said: [on("living room", "attic")]})
+
+    assert await w.handler.handle(utterance()) == "couldnt"
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
+    assert w.said() == ["couldnt.wav"]
+    assert w.log.entries[0].intents == [
+        {"areas": ["living_room", "attic"], "state": "on"}
+    ]
+
+
+@pytest.mark.anyio
+async def test_an_unknown_area_outranks_an_unresponsive_light() -> None:
+    said = "Octavia, turn on the attic and the kitchen"
+    w = world([said], model={said: [on("attic", "kitchen")]}, unresponsive={KITCHEN[0]})
+
+    assert await w.handler.handle(utterance()) == "couldnt"
+    assert states_of(w, KITCHEN) == ["off", "on"]
+
+
+@pytest.mark.anyio
+async def test_an_unresponsive_light_in_one_of_two_areas_says_some_lights() -> None:
+    w = world(
+        ["Octavia, living room on and kitchen off"],
+        states=with_on(*KITCHEN),
+        unresponsive={KITCHEN[1]},
+    )
+
+    assert await w.handler.handle(utterance()) == "some_lights"
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
+    assert states_of(w, KITCHEN) == ["off", "on"]
+
+
+@pytest.mark.anyio
+async def test_an_area_already_in_state_beside_one_switched_counts_as_success() -> None:
+    w = world(
+        ["Octavia, turn on the living room and the kitchen"],
+        states=with_on(*KITCHEN),
+    )
+
+    assert await w.handler.handle(utterance()) == "success"
+
+
+@pytest.mark.anyio
+async def test_open_question_every_named_area_already_on_plays_success() -> None:
+    """Open: AC-18 counts an area already in state as success; AC-12 has no row for several."""
+    w = world(
+        ["Octavia, turn on the living room and the kitchen"],
+        states=with_on(*LIVING_ROOM, *KITCHEN),
+    )
+
+    assert await w.handler.handle(utterance()) == "success"
+
+
+@pytest.mark.anyio
+async def test_open_question_an_unknown_area_outranks_home_assistant_unreachable() -> (
+    None
+):
+    """Open: AC-18 ranks no CANT_REACH_HA; "any unknown area gives" COULDNT, read literally."""
+    said = "Octavia, turn on the living room and the attic"
+    w = world([said], model={said: [on("living room", "attic")]}, reachable=False)
+
+    assert await w.handler.handle(utterance()) == "couldnt"
+
+
+@pytest.mark.anyio
+async def test_home_assistant_unreachable_outranks_an_unresponsive_light() -> None:
+    """Decided myself: CANT_REACH_HA ranks between an unknown area and SOME_LIGHTS."""
+
+    w = world(
+        ["Octavia, living room on and kitchen off"],
+        states=with_on(*KITCHEN),
+        unresponsive={LIVING_ROOM[1]},
+        down_from_call=2,
+    )
+
+    assert await w.handler.handle(utterance()) == "cant_reach_ha"
+    assert len(w.lights.calls) == 2
+    assert states_of(w, LIVING_ROOM) == ["on", "off", "on", "on"]
+
+
+# Areas whose names the resolver can't mix up; the unknown names resolve to none.
+_KNOWN = {"living room": LIVING_ROOM, "kitchen": KITCHEN, "bedroom": BEDROOM}
+_UNKNOWN = ["attic", "cellar"]
+
+
+@given(
+    statuses=st.dictionaries(
+        st.sampled_from([*_KNOWN, *_UNKNOWN]),
+        st.sampled_from(["off", "already", "unresponsive"]),
+        min_size=2,
+        max_size=5,
+    )
+)
+def test_several_areas_reply_with_the_worst_outcome_and_switch_all_they_can(
+    statuses: dict[str, str],
+) -> None:
+    names = list(statuses)
+    said = "Octavia, " + " and ".join(names) + " up please"
+    states = all_off()
+    dead: set[str] = set()
+    for name, status in statuses.items():
+        lights = _KNOWN.get(name, ())
+        if status == "already":
+            states |= dict.fromkeys(lights, "on")
+        if status == "unresponsive" and lights:
+            dead.add(lights[-1])
+    w = world([said], model={said: [on(*names)]}, states=states, unresponsive=dead)
+
+    outcome = asyncio.run(w.handler.handle(utterance()))
+
+    if any(name in _UNKNOWN for name in names):
+        assert outcome == "couldnt"
+    elif dead:
+        assert outcome == "some_lights"
+    else:
+        assert outcome == "success"
+    assert len(w.player.played) == 1
+    for name in names:
+        for light in _KNOWN.get(name, ()):
+            assert w.lights.states[light] == ("off" if light in dead else "on")
+
+
+# --- AC-20: a second request while busy ---
+
+
+async def happened(event: asyncio.Event, within_s: float = 1.0) -> bool:
+    try:
+        await asyncio.wait_for(event.wait(), within_s)
+    except TimeoutError:
+        return False
+    return True
+
+
+@pytest.mark.anyio
+async def test_a_second_request_waits_for_the_first_and_each_gets_its_own_reply() -> (
+    None
+):
+    hold = asyncio.Event()
+    w = world(
+        ["Octavia, turn on the living room", "Octavia, turn off the kitchen"],
+        states=with_on(*KITCHEN),
+        hold=hold,
+    )
+    w.player.expected = 2
+    queue: asyncio.Queue[Utterance] = asyncio.Queue()
+    queue.put_nowait(utterance(1))
+    queue.put_nowait(utterance(2))
+    runner = asyncio.create_task(w.handler.run(queue))
+    try:
+        assert await happened(w.lights.switching)
+        for _ in range(20):  # every chance for a second request to start
+            await asyncio.sleep(0)
+        assert len(w.transcriber.heard) == 1
+        assert w.said() == []
+
+        hold.set()
+        assert await happened(w.player.done)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+    assert w.lights.calls == [(list(LIVING_ROOM), "on"), (list(KITCHEN), "off")]
+    assert w.said() == ["success.wav", "success.wav"]
+    assert [e.transcript for e in w.log.entries] == [
+        "Octavia, turn on the living room",
+        "Octavia, turn off the kitchen",
+    ]
+
+
+# --- AC-21: Octavia's own thinking fails ---
+
+
+@pytest.mark.anyio
+async def test_speech_to_text_failing_says_couldnt_and_changes_nothing() -> None:
+    w = world([TranscriptionError("crashed, or over 2 s")])
+
+    assert await w.handler.handle(utterance()) == "couldnt"
+    assert w.said() == ["couldnt.wav"]
+    assert w.interpreter.asked == []
+    assert w.lights.calls == []
+    assert len(w.log.entries) == 1
+    entry = w.log.entries[0]
+    assert entry.addressed is None
+    assert entry.outcome == "COULDNT"
+
+
+@pytest.mark.anyio
+async def test_the_model_failing_says_couldnt_and_changes_nothing() -> None:
+    said = "Octavia, could you get the living room going"
+    w = world([said], model={said: ModelUnavailableError("crashed, or over 2 s")})
+
+    assert await w.handler.handle(utterance()) == "couldnt"
+    assert w.said() == ["couldnt.wav"]
+    assert w.lights.calls == []
+
+
+# --- The request log line (Design, "Request log") ---
+
+
+@pytest.mark.anyio
+async def test_a_request_through_the_model_is_logged_with_its_timings() -> None:
+    said = "octavia could you get the living room on"
+    w = world([said], model={said: [on("living room")]})
+    w.transcriber.takes_s = 0.212
+    w.interpreter.takes_s = 0.281
+    w.lights.takes_s = 0.160
+    # The handler starts 500 ms after the last word.
+    utt = Utterance(np.ones(1_600, dtype=np.int16), detected_at=98.0, ended_at=99.5)
+
+    await w.handler.handle(utt)
+
+    assert len(w.log.entries) == 1
+    entry = w.log.entries[0]
+    assert entry.ts == datetime(2026, 12, 20, 19, 2, 11, 481_000, tzinfo=UTC)
+    assert entry.addressed is True
+    assert entry.transcript == said
+    assert entry.intents == [{"areas": ["living_room"], "state": "on"}]
+    assert entry.outcome == "SUCCESS"
+    assert entry.unresponsive == []
+    assert entry.ms == {
+        "endpoint": 500,
+        "stt": 212,
+        "model": 281,
+        "ha": 160,
+        "total": 1153,
+    }
+
+
+@pytest.mark.anyio
+async def test_a_request_the_rules_read_logs_no_model_time() -> None:
+    """Decided myself: a step that did not run is null in `ms`."""
+    w = world(["Octavia, turn on the kitchen"])
+    w.transcriber.takes_s = 0.3
+    w.lights.takes_s = 0.25
+    utt = Utterance(np.ones(1_600, dtype=np.int16), detected_at=98.0, ended_at=99.4)
+
+    await w.handler.handle(utt)
+
+    assert len(w.log.entries) == 1
+    assert w.log.entries[0].ms == {
+        "endpoint": 600,
+        "stt": 300,
+        "model": None,
+        "ha": 250,
+        "total": 1150,
+    }
+
+
+# --- From review ---
+
+
+@pytest.mark.anyio
+async def test_a_request_after_a_bare_name_is_timed_from_its_own_last_word() -> None:
+    w = world(["Octavia…", "Octavia… turn on the living room"])
+    w.transcriber.takes_s = 0.212
+    w.lights.takes_s = 0.160
+    request = Utterance(np.full(3_200, 2, dtype=np.int16), 98.0, ended_at=104.0)
+    w.follow_up.then = request
+    w.follow_up.clock = w.lights.clock
+    w.follow_up.returns_at = 104.6  # 600 ms after it: not the bare name's 500
+    bare = Utterance(np.full(1_600, 1, dtype=np.int16), 98.0, ended_at=99.5)
+
+    await w.handler.handle(bare)
+
+    assert len(w.log.entries) == 1
+    entry = w.log.entries[0]
+    assert entry.ts == datetime(2026, 12, 20, 19, 2, 15, 981_000, tzinfo=UTC)
+    assert entry.ms == {
+        "endpoint": 600,
+        "stt": 212,  # the request's own transcription, not the bare name's too
+        "model": None,
+        "ha": 160,
+        "total": 972,
+    }
+
+
+@pytest.mark.anyio
+async def test_speech_to_text_failing_on_the_request_after_a_bare_name_says_couldnt() -> (
+    None
+):
+    # already passing: a failed follow-up transcription mapped to DIDNT_CATCH fails it.
+    w = world(["Octavia", TranscriptionError("over 2 s")], follow_up=utterance(2))
+
+    assert await w.handler.handle(utterance(1)) == "couldnt"
+    assert w.lights.calls == []
+    assert w.log.entries[0].outcome == "COULDNT"
+
+
+@pytest.mark.anyio
+async def test_the_speakers_room_is_found_by_its_id_not_its_name() -> None:
+    # already passing: finding the speaker's room by name or by sound fails it.
+    renamed = Registry(
+        areas=(Area("office", "Study"), Area("study_nook", "Office")),
+        lights=(
+            Light("light.desk", "study_nook"),
+            Light("light.shelf", "office"),
+            Light("light.reading", "office"),
+        ),
+    )
+    states = dict.fromkeys(["light.desk", "light.shelf", "light.reading"], "on")
+    w = world(
+        ["Octavia, turn off the lights"],
+        states=states,
+        speaker_area_id="office",
+        registry=renamed,
+    )
+
+    assert await w.handler.handle(utterance()) == "success"
+    assert w.lights.calls == [(["light.shelf", "light.reading"], "off")]
+
+
+@pytest.mark.anyio
+async def test_unresponsive_lights_of_every_area_are_logged() -> None:
+    # already passing: logging only the last switch's unresponsive lights fails it.
+    w = world(
+        ["Octavia, living room on and kitchen off"],
+        states=with_on(*KITCHEN),
+        unresponsive={LIVING_ROOM[1], KITCHEN[1]},
+    )
+
+    assert await w.handler.handle(utterance()) == "some_lights"
+    assert w.log.entries[0].unresponsive == [LIVING_ROOM[1], KITCHEN[1]]
+
+
+@pytest.mark.anyio
+async def test_an_unknown_area_in_the_first_part_does_not_stop_the_second() -> None:
+    # already passing: kills the mutant that stops at the first part with no lights.
+    said = "Octavia, attic on and kitchen off"
+    w = world(
+        [said],
+        model={said: [on("attic"), off("kitchen")]},
+        states=with_on(*KITCHEN),
+    )
+
+    assert await w.handler.handle(utterance()) == "couldnt"
+    assert w.lights.calls == [(list(KITCHEN), "off")]
+    assert states_of(w, KITCHEN) == ["off"] * 2
+
+
+@pytest.mark.anyio
+async def test_a_reply_that_fails_to_play_is_logged_and_the_next_request_is_handled() -> (
+    None
+):
+    """Design: only the request in flight may be lost."""
+    w = world(["Octavia, turn on the living room", "Octavia, turn off the kitchen"])
+    w.player.fails = 1
+    w.player.expected = 2
+    queue: asyncio.Queue[Utterance] = asyncio.Queue()
+    queue.put_nowait(utterance(1))
+    queue.put_nowait(utterance(2))
+    runner = asyncio.create_task(w.handler.run(queue))
+    try:
+        assert await happened(w.player.done)
+        for _ in range(20):  # let the second request write its log line
+            await asyncio.sleep(0)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+    assert [e.transcript for e in w.log.entries] == [
+        "Octavia, turn on the living room",
+        "Octavia, turn off the kitchen",
+    ]
+    assert [e.outcome for e in w.log.entries] == ["SUCCESS", "ALREADY_OFF"]
+
+
+@pytest.mark.anyio
+async def test_a_request_that_fails_before_its_reply_is_still_logged() -> None:
+    """Design: one log line per request after the gate, even one lost to a fault."""
+    w = world(["Octavia"])
+
+    async def broken(utt: Utterance) -> Utterance | None:
+        await asyncio.sleep(0)
+        raise RuntimeError("the listener is already reading")
+
+    w.handler.follow_up = broken
+
+    with pytest.raises(RuntimeError):
+        await w.handler.handle(utterance())
+
+    assert len(w.log.entries) == 1
+    entry = w.log.entries[0]
+    assert entry.transcript == "Octavia"
+    assert entry.outcome is None
+
+
+# --- AC-11 at boot: Home Assistant down since Octavia started, so no registry ---
+
+
+@pytest.mark.anyio
+async def test_a_request_with_home_assistant_down_since_boot_says_cant_reach_it() -> (
+    None
+):
+    said = "Octavia, turn on the living room"
+    w = world(
+        [said],
+        model={said: [on("living room")]},
+        registry=Registry(),
+        registry_read=False,
+        reachable=False,
+    )
+
+    assert await w.handler.handle(utterance()) == "cant_reach_ha"
+    assert w.said() == ["cant_reach_ha.wav"]
+    assert w.lights.calls == []
+
+
+@pytest.mark.anyio
+async def test_all_the_lights_with_home_assistant_down_since_boot_says_cant_reach_it() -> (
+    None
+):
+    w = world(
+        ["Octavia, turn off all the lights"],
+        registry=Registry(),
+        registry_read=False,
+        reachable=False,
+    )
+
+    assert await w.handler.handle(utterance()) == "cant_reach_ha"
+    assert w.lights.calls == []
+
+
+@pytest.mark.anyio
+async def test_talk_about_octavia_with_home_assistant_down_since_boot_stays_silent() -> (
+    None
+):
+    said = "did Octavia turn the lights off?"
+    w = world(
+        [said],
+        model={said: [NotAddressed()]},
+        registry=Registry(),
+        registry_read=False,
+    )
+
+    assert await w.handler.handle(utterance()) is None
+    assert w.said() == []
+
+
+@pytest.mark.anyio
+async def test_an_unknown_area_once_the_registry_is_read_still_says_couldnt() -> None:
+    # already passing: guards that only an unread registry turns unknown into CANT_REACH_HA.
+    said = "Octavia, turn on the attic"
+    w = world([said], model={said: [on("attic")]}, registry_read=True)
+
+    assert await w.handler.handle(utterance()) == "couldnt"
+
+
+@pytest.mark.anyio
+async def test_a_registry_read_but_empty_says_couldnt_not_cant_reach() -> None:
+    # already passing: checking for an empty registry instead of registry_read fails it.
+    said = "Octavia, turn on the living room"
+    w = world(
+        [said],
+        model={said: [on("living room")]},
+        registry=Registry(),
+        registry_read=True,
+    )
+
+    assert await w.handler.handle(utterance()) == "couldnt"
+
+
+@pytest.mark.anyio
+async def test_a_registry_read_while_the_model_thinks_is_not_used_for_that_request() -> (
+    None
+):
+    said = "Octavia, could you get the living room going"
+    w = world(
+        [said],
+        model={said: [on("living room")]},
+        registry=Registry(),
+        registry_read=False,
+    )
+
+    def home_assistant_answers() -> None:
+        w.lights.registry = REGISTRY
+        w.lights.registry_read = True
+
+    w.interpreter.meanwhile = home_assistant_answers
+
+    outcome = await w.handler.handle(utterance())
+
+    # Decided myself: the registry and whether it was read are taken at one moment, before
+    # the model; an unknown area from the old empty registry would say "couldnt".
+    assert w.interpreter.asked == [(said, [])]
+    assert outcome == "cant_reach_ha"
+    assert w.lights.calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "again", ["Octavia. Octavia.", "octavia… Octavia?", "Octavia. Octavia, octavia?"]
+)
+async def test_the_name_said_again_after_a_bare_name_says_didnt_catch(
+    again: str,
+) -> None:
+    # The follow-up holds the first name's audio too, so a repeated name reads twice.
+    w = world(["Octavia", again], model={again: [NoRequest()]}, follow_up=utterance(2))
+
+    assert await w.handler.handle(utterance(1)) == "didnt_catch"
+    assert w.interpreter.asked == []
+    assert w.lights.calls == []

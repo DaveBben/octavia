@@ -75,7 +75,7 @@ def parse(transcript: str, registry: Registry) -> list[Intent] | None:
     }
     text = _clean(transcript)
     if (one := _clause(text, names)) is not None:
-        return [SwitchAreas([one[1]], one[0])]
+        return [SwitchAreas((one[1],), one[0])]
     # An area named with "and" makes a list of areas ambiguous: the model decides.
     if " and " not in text or any(" and " in name for name in names):
         return None
@@ -103,7 +103,7 @@ def _several(pieces: list[str], names: set[str]) -> list[Intent] | None:
     for target, state in switches:
         last = intents[-1] if intents else None
         if isinstance(last, SwitchAreas) and last.state == state:
-            last.areas.append(target)
+            intents[-1] = SwitchAreas((*last.areas, target), state)
         else:
-            intents.append(SwitchAreas([target], state))
+            intents.append(SwitchAreas((target,), state))
     return intents

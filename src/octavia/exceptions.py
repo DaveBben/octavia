@@ -15,3 +15,7 @@ class TranscriptionError(OctaviaError):
 
 class HAUnreachableError(OctaviaError):
     """Raised when Home Assistant is down, restarting, or does not answer."""
+
+
+class ModelUnavailableError(OctaviaError):
+    """Raised when the model fails, answers badly, or takes longer than it may."""
