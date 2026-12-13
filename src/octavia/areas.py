@@ -19,11 +19,13 @@ _ONES = re.findall(
     "fourteen fifteen sixteen seventeen eighteen nineteen",
 )
 
+_WORDED_DIGITS = 2  # int() of a longer run is slow and can raise
+
 
 def _spell(digits: str) -> str:
     # shortcut: 20 and over are read digit by digit, so a spoken "twenty one" only loosely
     # matches "21"; spell the tens out if areas are numbered that high.
-    if len(digits) <= 2 and int(digits) < len(_ONES):
+    if len(digits) <= _WORDED_DIGITS and int(digits) < len(_ONES):
         return _ONES[int(digits)]
     return " ".join(_ONES[int(d)] for d in digits)
 
