@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 Outcome = Phrase | None
 
 # Only the name was heard: wait for the request (AC-6).
-_BARE_NAME = re.compile(r"\W*octavia\W*", re.IGNORECASE)
+_BARE_NAME = re.compile(r"(?:\W*octavia)+\W*", re.IGNORECASE)
 _STEPS = ("endpoint", "stt", "model", "ha", "total")
 
 
