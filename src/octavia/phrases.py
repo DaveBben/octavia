@@ -20,4 +20,4 @@ class Phrase(StrEnum):
 
 
 def wav(phrase: Phrase, directory: Path = DIR) -> Path:
-    return directory / phrase.value
+    return directory / f"{phrase.value}.wav"
