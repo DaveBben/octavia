@@ -436,6 +436,22 @@ async def test_a_request_after_a_pause_is_joined_to_the_name(clock: FakeClock) -
 
 
 @pytest.mark.anyio
+async def test_the_request_after_a_name_ends_after_500_ms_of_silence(
+    clock: FakeClock,
+) -> None:
+    # The request at 43-50, then 7 quiet frames (51-57), then talk at 58-61.
+    speech = spans(range(10, 13), range(43, 51), range(58, 62))
+    heard, _ = stream(100, speech, [12], clock)
+    first = await anext(heard)
+    await collect(heard)  # the one loop that reads the audio
+
+    joined = await heard.follow_up(first)
+
+    assert joined is not None
+    assert numbers(joined.audio) == [10, 11, 12, *range(43, 51)]
+
+
+@pytest.mark.anyio
 async def test_a_request_just_inside_5_seconds_after_the_name_is_accepted(
     clock: FakeClock,
 ) -> None:
