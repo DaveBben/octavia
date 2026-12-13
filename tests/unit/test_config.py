@@ -17,6 +17,7 @@ def test_example_file_loads_with_the_specs_values(
     assert c.speaker_area_id == "living_room"
     assert c.llm_url == "http://ai-server.internal:8080/v1"
     assert c.model == "qwen3-4b"
+    assert c.stt_url == "ws://ai-server.internal:8090/v1/audio/transcriptions/realtime"
     assert c.audio_source == "octavia-mic"
     assert c.audio_sink == "octavia-speaker"
     assert c.wake_threshold == 0.5
@@ -25,6 +26,7 @@ def test_example_file_loads_with_the_specs_values(
     assert c.ha_token == "tok-1"
 
 
+# already passing: guards that stt_url is read from the file like the other keys
 def test_values_come_from_the_file_and_token_from_the_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -32,7 +34,7 @@ def test_values_come_from_the_file_and_token_from_the_environment(
     f = tmp_path / "o.toml"
     f.write_text(
         'ha_url = "ws://h:1/ws"\nnotify_service = "notify.x"\nspeaker_area_id = "den"\n'
-        'llm_url = "http://l/v1"\nmodel = "m"\naudio_source = "src"\naudio_sink = "snk"\n'
+        'llm_url = "http://l/v1"\nmodel = "m"\nstt_url = "ws://s:2/stt"\naudio_source = "src"\naudio_sink = "snk"\n'
         'wake_threshold = 0.7\nswitch_timeout_s = 2.5\nlog_dir = "/var/l"\n'
     )
     c = load(f)
@@ -42,6 +44,7 @@ def test_values_come_from_the_file_and_token_from_the_environment(
         speaker_area_id="den",
         llm_url="http://l/v1",
         model="m",
+        stt_url="ws://s:2/stt",
         audio_source="src",
         audio_sink="snk",
         wake_threshold=0.7,

@@ -160,6 +160,8 @@ ignore_missing_imports = true
 #   audio.py       Mic frames in, WAV out, via sounddevice. Imports nothing first-party.
 #   wake.py        The wake word detector. Imports audio.
 #   listener.py    Wake word + VAD -> utterances. Imports audio, wake.
+#   stt.py         Utterance audio -> text, over the AI server's websocket.
+#                  Imports exceptions.
 #
 # Allowed dependencies, and nothing else:
 #   __main__ -> logger, exceptions
@@ -233,4 +235,4 @@ exclude_lines = [
 [tool.deptry]
 # Runtime dependencies are added up front for the parts that use them; drop this
 # once every part has landed.
-per_rule_ignores = { DEP002 = ["websockets", "httpx"] }
+per_rule_ignores = { DEP002 = ["httpx"] }

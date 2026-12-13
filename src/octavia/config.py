@@ -11,6 +11,7 @@ class Config:
     speaker_area_id: str
     llm_url: str
     model: str
+    stt_url: str
     audio_source: str
     audio_sink: str
     wake_threshold: float
