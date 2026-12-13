@@ -13,12 +13,8 @@ from octavia.exceptions import OctaviaError
 TIMEOUT_S = 2.0
 
 
-# ruff: disable[N818]  (the name the spec gives it)
-class ModelUnavailable(OctaviaError):
+class ModelUnavailableError(OctaviaError):
     """Raised when the model fails, answers badly, or takes longer than it may."""
-
-
-# ruff: enable[N818]
 
 
 @dataclass(frozen=True)
@@ -159,47 +155,57 @@ def _shots() -> list[dict[str, Any]]:
 _PREFIX = _shots()
 
 
-async def interpret(
-    transcript: str,
-    areas: list[str],
-    *,
-    llm_url: str,
-    model: str,
-    client: httpx.AsyncClient,
-) -> list[Intent]:
-    """What `transcript` asks for: one SwitchAreas for each tool call, else one intent.
+class Interpreter:
+    """Asks the model what a transcript wants, over one long-lived connection."""
 
-    `client` should be long-lived (the connection is reused) and built with
-    trust_env=False, so the transcript never goes through a proxy. Raises
-    ModelUnavailable when the server fails, answers badly, or takes over TIMEOUT_S.
-    """
-    body = {
-        "model": model,
-        "stream": False,
-        "temperature": 0,
-        "cache_prompt": True,
-        "tools": [_TOOL],
-        "messages": [*_PREFIX, _user(transcript, areas)],
-    }
-    try:
-        async with asyncio.timeout(TIMEOUT_S):
-            response = await client.post(f"{llm_url}/chat/completions", json=body)
-        response.raise_for_status()
-        message = response.json()["choices"][0]["message"]
-        if message.get("tool_calls"):
-            return [_switch(call) for call in message["tool_calls"]]
-        word = (message.get("content") or "").strip().strip(".").upper()
-        return [_WORDS[word]]
-    except Exception as error:
-        raise ModelUnavailable(
-            f"the model failed or ran out of time: {error!r}"
-        ) from error
+    def __init__(
+        self,
+        llm_url: str,
+        model: str,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._url = f"{llm_url}/chat/completions"
+        self._model = model
+        # No proxy: the transcript goes to the AI server directly, never via one (AC-16).
+        self._client = httpx.AsyncClient(trust_env=False, transport=transport)
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def interpret(self, transcript: str, areas: list[str]) -> list[Intent]:
+        """What `transcript` asks for: one SwitchAreas per tool call, else one intent.
+
+        Raises ModelUnavailableError when the server fails, answers badly, or
+        takes over TIMEOUT_S.
+        """
+        body = {
+            "model": self._model,
+            "stream": False,
+            "temperature": 0,
+            "cache_prompt": True,
+            "tools": [_TOOL],
+            "messages": [*_PREFIX, _user(transcript, areas)],
+        }
+        try:
+            async with asyncio.timeout(TIMEOUT_S):
+                response = await self._client.post(self._url, json=body)
+            response.raise_for_status()
+            message = response.json()["choices"][0]["message"]
+            if message.get("tool_calls"):
+                return [_switch(call) for call in message["tool_calls"]]
+            word = (message.get("content") or "").strip().strip(".").upper()
+            return [_WORDS[word]]
+        except Exception as error:
+            raise ModelUnavailableError(
+                f"the model failed or ran out of time: {error!r}"
+            ) from error
 
 
 def _switch(call: dict[str, Any]) -> SwitchAreas:
     function = call["function"]
     if function["name"] != "set_area_lights":
-        raise ModelUnavailable(f"unknown tool {function['name']!r}")
+        raise ModelUnavailableError(f"unknown tool {function['name']!r}")
     arguments = json.loads(function["arguments"])
     areas, state = arguments["areas"], arguments["state"]
     if not (
@@ -208,27 +214,5 @@ def _switch(call: dict[str, Any]) -> SwitchAreas:
         and all(isinstance(area, str) for area in areas)
         and state in ("on", "off")
     ):
-        raise ModelUnavailable(f"bad arguments {arguments!r}")
+        raise ModelUnavailableError(f"bad arguments {arguments!r}")
     return SwitchAreas(areas, state)
-
-
-class ModelUnavailableError(OctaviaError):  # stub
-    pass
-
-
-class Interpreter:  # stub
-    def __init__(
-        self,
-        llm_url: str,
-        model: str,
-        *,
-        transport: httpx.AsyncBaseTransport | None = None,
-    ) -> None:
-        del llm_url, model, transport
-
-    async def interpret(self, transcript: str, areas: list[str]) -> list[Intent]:
-        del transcript, areas
-        return []
-
-    async def aclose(self) -> None:
-        return None
