@@ -30,10 +30,17 @@ def _spell(digits: str) -> str:
     return " ".join(_ONES[int(d)] for d in digits)
 
 
+def _words(text: str) -> list[str]:
+    """The words, with numbers spelled out (metaphone drops digits)."""
+    return re.sub(r"\d+", lambda m: f" {_spell(m[0])} ", text).split()
+
+
 def _sound(text: str) -> str:
-    """Metaphone codes of the words, numbers spelled out first (metaphone drops digits)."""
-    spelled = re.sub(r"\d+", lambda m: f" {_spell(m[0])} ", text)
-    return " ".join(jellyfish.metaphone(word) for word in spelled.split())
+    return " ".join(jellyfish.metaphone(word) for word in _words(text))
+
+
+def _numbers(text: str) -> list[str]:
+    return [word for word in _words(text) if word in _ONES]
 
 
 def resolve(spoken: str, registry: Registry) -> Area | None:
@@ -46,12 +53,14 @@ def resolve(spoken: str, registry: Registry) -> Area | None:
     names = [(n.lower(), a) for a in registry.areas for n in (a.name, *a.aliases)]
     area = next((a for n, a in names if n == heard), None)
     if area is None:
-        best = 0.0
+        best, label = 0.0, ""
         for n, a in names:
             score = fuzz.ratio(_sound(heard), _sound(n))
             if score > best:
-                best, area = score, a
-        if best < THRESHOLD:
+                best, label, area = score, n, a
+        # A number said must be the nearest area's number: "bedroom 3" is not "bedroom 2",
+        # nor "guest bedroom". No number said, nothing to contradict.
+        if best < THRESHOLD or (_numbers(heard) and _numbers(heard) != _numbers(label)):
             return None
     if area is None or not any(
         light.area_id == area.area_id for light in registry.lights
