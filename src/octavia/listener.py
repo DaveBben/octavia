@@ -67,6 +67,8 @@ class Utterances:
         self._vad = vad
         self._ring: deque[_Slot] = deque(maxlen=_RING_FRAMES)
         self._quiet = _SILENCE_FRAMES  # frames since the detector last fired
+        self._count = 0  # frames read so far
+        self._cut_at = 0  # the frame count at which the current utterance is cut
 
     def __aiter__(self) -> Self:
         return self
@@ -78,6 +80,7 @@ class Utterances:
             if woke:
                 heard = _from_speech_start(list(self._ring))
                 self._ring.clear()
+                self._cut_at = self._count + _MAX_FRAMES
                 return await self._until_silence(heard, detected_at=slot.at)
         raise StopAsyncIteration
 
@@ -100,6 +103,7 @@ class Utterances:
         frame = await anext(self._frames, None)
         if frame is None:
             return None
+        self._count += 1
         # The score stays high, or dips and rises, for frames after a name: one name.
         hot = self._wake.feed(frame)
         woke = hot and self._quiet >= _SILENCE_FRAMES
@@ -108,9 +112,11 @@ class Utterances:
 
     async def _until_silence(self, heard: list[_Slot], detected_at: float) -> Utterance:
         quiet = _trailing_quiet(heard)
-        for _ in range(_MAX_FRAMES):
-            if quiet >= _SILENCE_FRAMES or (read := await self._read()) is None:
-                break
+        while (
+            quiet < _SILENCE_FRAMES
+            and self._count < self._cut_at
+            and (read := await self._read()) is not None
+        ):
             heard.append(read[0])
             quiet = 0 if read[0].speech else quiet + 1
         # The utterance ends where speech did; if there was none, at the first frame.
