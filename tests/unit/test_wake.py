@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import openwakeword
 import pytest
 
 from octavia.audio import FRAME_SAMPLES, Frame, Player
@@ -94,6 +95,19 @@ def test_it_hears_the_name_when_the_score_is_above_the_threshold(
     assert detector.feed(a_frame()) is heard
 
 
+# already passing: it guards the call into the real openWakeWord (the fake above
+# accepts any keyword); it runs the pretrained hey_jarvis model on silence.
+# openWakeWord 0.4.0 always asks onnxruntime for CUDA first and warns on a CPU-only box.
+@pytest.mark.filterwarnings("ignore:Specified provider:UserWarning")
+def test_the_real_openwakeword_model_loads_and_hears_nothing_in_silence() -> None:
+    model = Path(openwakeword.__file__).parent / "resources/models/hey_jarvis_v0.1.onnx"
+    detector = WakeDetector(model, 0.5)
+
+    silence = np.zeros(FRAME_SAMPLES, dtype=np.int16)
+
+    assert [detector.feed(silence) for _ in range(4)] == [False] * 4
+
+
 def test_a_player_that_has_never_played_does_not_hold_it_back(
     model: SimpleNamespace, clock: FakeClock
 ) -> None:
@@ -146,15 +160,19 @@ async def test_it_keeps_ignoring_for_300_ms_after_the_player_stops_then_hears_ag
     player = Player("octavia-speaker")
     detector = WakeDetector(MODEL_PATH, 0.5, player=player)
     model.score = 0.9
-    monkeypatch.setattr("octavia.audio.sd.play", lambda *_a, **_k: None)
-    clock.now = 500.0
-    await player.play(phrase)
 
+    def play_for_two_seconds(*_args: object, **_kwargs: object) -> None:
+        clock.now += 2.0
+
+    monkeypatch.setattr("octavia.audio.sd.play", play_for_two_seconds)
     clock.now = 500.0
+    await player.play(phrase)  # the sound ends at 502.0
+
+    clock.now = 502.0
     just_after = detector.feed(a_frame())
-    clock.now = 500.0 + 0.29
+    clock.now = 502.0 + 0.29
     almost_300_ms = detector.feed(a_frame())
-    clock.now = 500.0 + 0.31
+    clock.now = 502.0 + 0.31
     after_300_ms = detector.feed(a_frame())
 
     assert (just_after, almost_300_ms, after_300_ms) == (False, False, True)

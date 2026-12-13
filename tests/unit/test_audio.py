@@ -28,6 +28,7 @@ class FakeInputStream:
     def deliver(self, block: Frame) -> None:
         """What PortAudio does: call back with a (samples, channels) block."""
         self.kwargs["callback"](block, len(block), None, None)
+        block[:] = 0  # PortAudio reuses its buffer as soon as the callback returns
 
 
 @pytest.fixture
@@ -97,7 +98,6 @@ async def test_a_frame_is_not_changed_when_portaudio_reuses_its_buffer(
     block = block_of(100)
 
     frame = await pull(frames, input_streams, block)
-    block[:] = 0
 
     assert frame.tolist() == list(range(100, 1380))
 

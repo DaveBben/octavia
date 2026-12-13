@@ -152,9 +152,53 @@ async def test_it_goes_back_no_further_than_8_seconds(clock: FakeClock) -> None:
 
     found = await collect(heard)
 
-    ids = numbers(found[0].audio)
-    assert 49 <= ids[0] <= 51
-    assert ids[-1] == 149
+    assert numbers(found[0].audio) == list(range(50, 150))
+
+
+@pytest.mark.anyio
+async def test_a_second_request_does_not_reach_back_into_the_first(
+    clock: FakeClock,
+) -> None:
+    # The first ends at 20 (its 7 silent frames are 21-27); the second is said
+    # straight after, name last, and is not heard until 55.
+    speech = spans(range(10, 21), range(28, 56))
+    heard, _ = stream(100, speech, [20, 55], clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [
+        list(range(10, 21)),
+        list(range(28, 56)),
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_late_wake_hit_does_not_wait_another_500_ms(clock: FakeClock) -> None:
+    # The name ends at 39 but the detector fires at 45, 6 silent frames later.
+    # One more silent frame ends it, so the talk at 47-50 is not part of it.
+    heard, _ = stream(80, spans(range(20, 40), range(47, 51)), [45], clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [list(range(20, 40))]
+
+
+@pytest.mark.anyio
+async def test_one_wake_word_gives_one_utterance_when_the_detector_keeps_firing(
+    clock: FakeClock,
+) -> None:
+    # openWakeWord's score stays high for a few frames after the name. Hits at
+    # 47 and 48 come after the utterance ended at 46; they are the same name.
+    # A real name much later (110) is a new utterance.
+    speech = spans(range(20, 40), range(100, 111))
+    heard, _ = stream(130, speech, [39, 47, 48, 110], clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [
+        list(range(20, 40)),
+        list(range(100, 111)),
+    ]
 
 
 @pytest.mark.anyio
@@ -331,6 +375,32 @@ def test_the_default_vad_calls_a_frame_speech_when_silero_scores_it_high(
     vad = default_vad()
 
     assert vad(frame(5)) is speech
+
+
+class ScriptedSilero:
+    """Answers one score per chunk, in order."""
+
+    def __init__(self, scores: list[float]) -> None:
+        self.scores = list(scores)
+        self.last = 0.0
+
+    def __call__(self, _chunk: torch.Tensor, _rate: int) -> "ScriptedSilero":
+        self.last = self.scores.pop(0)
+        return self
+
+    def item(self) -> float:
+        return self.last
+
+
+def test_a_frame_is_speech_when_any_part_of_it_scores_high(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An 80 ms frame is 2 chunks, then 3 (the leftover 256 samples carry over).
+    model = ScriptedSilero([0.8, 0.1, 0.1, 0.8, 0.1])
+    monkeypatch.setattr("octavia.listener.load_silero_vad", lambda **_: model)
+    vad = default_vad()
+
+    assert [vad(frame(1)), vad(frame(2))] == [True, True]
 
 
 def test_the_default_vad_feeds_silero_16khz_chunks_of_512_samples_as_floats(
