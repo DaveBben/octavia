@@ -728,10 +728,7 @@ async def test_a_server_that_upgrades_the_connection_then_says_nothing_is_given_
     assert 1.9 <= time.monotonic() - started < 2.5
 
 
-@pytest.mark.anyio
-async def test_the_defaults_are_a_three_second_watch_and_a_sixty_second_refresh() -> (
-    None
-):
+def test_the_defaults_are_a_three_second_watch_and_a_sixty_second_refresh() -> None:
     parameters = inspect.signature(HomeAssistant).parameters
 
     assert parameters["switch_timeout_s"].default == 3.0
@@ -789,8 +786,7 @@ async def test_a_second_switch_after_the_first_reports_its_own_lights(
 
 
 # already passing: HAUnreachableError is defined by the stub; this guards that it stays an OctaviaError
-@pytest.mark.anyio
-async def test_ha_unreachable_is_an_octavia_error() -> None:
+def test_ha_unreachable_is_an_octavia_error() -> None:
     assert issubclass(HAUnreachableError, OctaviaError)
 
 
