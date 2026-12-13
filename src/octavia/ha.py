@@ -94,6 +94,8 @@ class HomeAssistant:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
+        # Here, not in _keep_connected: a task cancelled before it starts runs nothing.
+        self._lost()
 
     async def switch(
         self, entity_ids: list[str], state: Literal["on", "off"]
@@ -134,10 +136,7 @@ class HomeAssistant:
         state: str,
         events: asyncio.Queue[dict[str, Any] | None],
     ) -> SwitchResult:
-        current = {
-            s["entity_id"]: s["state"]
-            for s in await self._command({"type": "get_states"})
-        }
+        current = await self._states(events)
         already = {e for e in entity_ids if current.get(e) == state}
         pending = {
             e
@@ -183,20 +182,38 @@ class HomeAssistant:
             ),
         )
 
+    async def _states(
+        self, events: asyncio.Queue[dict[str, Any] | None]
+    ) -> dict[str, str]:
+        """Each entity's state now; drops the changes already queued in `events`."""
+        states = await self._command({"type": "get_states"})
+        # Changes read before the answer are in it already; left queued, an old
+        # one would count as the light's answer to the call. A lost connection
+        # dropped here still fails the call: _ws is None by then.
+        # shortcut: also drops changes read in the instant after the answer, before
+        # this resumes; mark the queue in _read if that window ever matters.
+        while not events.empty():
+            events.get_nowait()
+        return {s["entity_id"]: s["state"] for s in states}
+
     async def _keep_connected(self) -> None:
         while True:
             try:
                 await self._session()
             except Exception:
                 logger.warning("Home Assistant connection lost", exc_info=True)
-            self._ws = None
-            for future in self._pending.values():
-                if not future.done():
-                    future.set_exception(HAUnreachableError("connection lost"))
-            for events in self._watchers.values():
-                events.put_nowait(None)
-            self._first_attempt.set()
+            self._lost()
             await asyncio.sleep(self._reconnect_delay_s)
+
+    def _lost(self) -> None:
+        """Tell everyone waiting on the connection that it is gone."""
+        self._ws = None
+        for future in self._pending.values():
+            if not future.done():
+                future.set_exception(HAUnreachableError("connection lost"))
+        for events in self._watchers.values():
+            events.put_nowait(None)
+        self._first_attempt.set()
 
     async def _session(self) -> None:
         # No proxy: the token goes to Home Assistant directly.
