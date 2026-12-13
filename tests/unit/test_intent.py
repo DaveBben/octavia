@@ -22,7 +22,7 @@ from octavia.intent import (
 )
 
 LLM_URL = "http://ai.test:8080/v1"
-MODEL = "qwen3-4b"
+MODEL = "qwen3-4b-2507"
 AREAS = ["living room", "kitchen", "bedroom"]
 
 
@@ -121,7 +121,7 @@ async def test_it_names_the_configured_model_and_asks_for_the_prompt_cache(
 
     await ask(client)
 
-    assert server.body["model"] == "qwen3-4b"
+    assert server.body["model"] == "qwen3-4b-2507"
     assert server.body["cache_prompt"] is True
     assert server.body["stream"] is False
 
@@ -154,11 +154,11 @@ async def test_the_transcript_and_every_area_name_reach_the_model(
 
     await ask(client, "kitchen lights off octavia", ["kitchen", "garden shed"])
 
-    messages = server.body["messages"]
-    assert isinstance(messages, list)
-    sent = " ".join(str(m["content"]) for m in messages)
-    assert "kitchen lights off octavia" in sent
-    assert "garden shed" in sent
+    last = server.body["messages"][-1]  # the request itself comes after any examples
+    assert last["role"] == "user"
+    assert "kitchen lights off octavia" in last["content"]
+    assert "garden shed" in last["content"]
+    assert "kitchen, garden shed" in last["content"]
 
 
 @pytest.mark.anyio
@@ -319,4 +319,4 @@ async def test_no_answer_within_2_seconds_raises_model_unavailable(
     with pytest.raises(ModelUnavailable):
         await ask(client)
 
-    assert 2.0 <= time.monotonic() - started < 3.5
+    assert 2.0 <= time.monotonic() - started < 2.5

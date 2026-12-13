@@ -127,6 +127,25 @@ def test_an_area_whose_own_name_has_and_in_it_is_one_area() -> None:
     ]
 
 
+def test_with_an_area_named_with_and_in_it_a_list_of_areas_is_left_to_the_model() -> (
+    None
+):  # "kitchen and dining and the bedroom" could be 3 areas or 2
+    registry = Registry(
+        areas=[
+            Area("k", "Kitchen"),
+            Area("d", "Dining"),
+            Area("kd", "Kitchen and Dining"),
+            Area("b", "Bedroom"),
+        ],
+        lights=[Light(f"light.{i}", i) for i in ("k", "d", "kd", "b")],
+    )
+
+    assert (
+        parse("octavia turn on the kitchen and dining and the bedroom", registry)
+        is None
+    )
+
+
 # --- when unsure it says None, so the model decides ---
 
 
@@ -144,6 +163,8 @@ def test_an_area_whose_own_name_has_and_in_it_is_one_area() -> None:
         "Octavia, toggle the kitchen",  # AC-8
         "Octavia, turn on the mmhm",  # AC-6
         "Octavia, turn on the attic",  # AC-9: not an area, so the model's read
+        "Octavia, turn on the room",  # part of a name is not the name
+        "Octavia, turn on the island",
         "Octavia, turn on the living room and the attic",  # never half a request
         "Octavia, turn on",
         "Octavia, turn the kitchen",
