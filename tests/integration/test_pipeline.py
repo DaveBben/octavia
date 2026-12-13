@@ -672,3 +672,26 @@ async def test_a_stop_signal_ends_it_cleanly_and_closes_home_assistant(
 
     assert lights.closed
     assert signal.getsignal(sig) is default
+
+
+async def test_cancelled_from_outside_it_passes_the_cancel_on_and_closes_home_assistant(
+    config: Config,
+) -> None:
+    audio = ClipAudio("turn_on", endless=True)
+    lights = FakeLights(states(living_room="off", kitchen="off"))
+    interpreter = Interpreter(
+        LLM_URL, config.model, transport=httpx.MockTransport(FakeModel("ok").handle)
+    )
+    outside = Outside(
+        audio, FakePlayer(), Transcriber("ws://127.0.0.1:9/"), interpreter, lights
+    )
+    running = asyncio.create_task(run(config, outside))
+    try:
+        await asyncio.wait_for(audio.started.wait(), 5)
+        running.cancel()
+        results = await asyncio.gather(running, return_exceptions=True)
+    finally:
+        await interpreter.aclose()
+
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert lights.closed

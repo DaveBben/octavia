@@ -477,6 +477,19 @@ async def test_a_request_after_5_seconds_is_not_waited_for(clock: FakeClock) -> 
 
 
 @pytest.mark.anyio
+async def test_no_request_is_taken_for_an_utterance_this_listener_did_not_hear(
+    clock: FakeClock,
+) -> None:
+    speech = spans(range(10, 13), range(43, 51))
+    heard, _ = stream(100, speech, [12], clock)
+    first = await anext(heard)
+    await collect(heard)
+    stranger = Utterance(first.audio.copy(), first.detected_at, first.ended_at)
+
+    assert await heard.follow_up(stranger) is None
+
+
+@pytest.mark.anyio
 async def test_no_request_before_the_stream_ends_gives_none(clock: FakeClock) -> None:
     heard, _ = stream(40, spans(range(10, 13)), [12], clock)
     first = await anext(heard)
