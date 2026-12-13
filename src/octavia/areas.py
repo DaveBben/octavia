@@ -53,14 +53,15 @@ def resolve(spoken: str, registry: Registry) -> Area | None:
     names = [(n.lower(), a) for a in registry.areas for n in (a.name, *a.aliases)]
     area = next((a for n, a in names if n == heard), None)
     if area is None:
-        best, label, sound, said = 0.0, "", _sound(heard), _numbers(heard)
+        best, sound, said = 0.0, _sound(heard), _numbers(heard)
         for n, a in names:
+            # A number said filters first: "bedroom 3" is not "bedroom 2", nor "guest bedroom".
+            if said and _numbers(n) != said:
+                continue
             score = fuzz.ratio(sound, _sound(n))
             if score > best:
-                best, label, area = score, n, a
-        # A number said must be the nearest area's number: "bedroom 3" is not "bedroom 2",
-        # nor "guest bedroom". No number said, nothing to contradict.
-        if best < THRESHOLD or (said and said != _numbers(label)):
+                best, area = score, a
+        if best < THRESHOLD:
             return None
     if area is None or not any(
         light.area_id == area.area_id for light in registry.lights
