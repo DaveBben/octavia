@@ -22,7 +22,7 @@ from octavia.registry import Area, Light, Registry
 logger = logging.getLogger(__name__)
 
 _CONNECT_TIMEOUT_S = 2.0
-_COMMAND_TIMEOUT_S = 5.0
+_COMMAND_TIMEOUT_S = 2.0
 _REGISTRY_EVENTS = (
     "area_registry_updated",
     "entity_registry_updated",
@@ -36,6 +36,10 @@ class HAUnreachable(OctaviaError):
 
 
 # ruff: enable[N818]
+
+
+class _Refused(HAUnreachable):
+    """Home Assistant is up and answered that it could not do the command."""
 
 
 @dataclass(frozen=True)
@@ -107,13 +111,14 @@ class HomeAssistant:
                 {"type": "subscribe_events", "event_type": "state_changed"},
                 msg_id=sub_id,
             )
-            return await self._switch(entity_ids, state, events)
+            result = await self._switch(entity_ids, state, events)
         finally:
             del self._watchers[sub_id]
-            with contextlib.suppress(HAUnreachable):
-                await self._command(
-                    {"type": "unsubscribe_events", "subscription": sub_id}
-                )
+        # Not after a failure: Home Assistant is not answering, and it drops the
+        # subscription with the connection.
+        with contextlib.suppress(HAUnreachable):
+            await self._command({"type": "unsubscribe_events", "subscription": sub_id})
+        return result
 
     async def _switch(
         self,
@@ -152,7 +157,9 @@ class HomeAssistant:
             }
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(self._switch_timeout_s):
-                    await self._command(call)
+                    # Refused: some lights may still have switched, so keep watching.
+                    with contextlib.suppress(_Refused):
+                        await self._command(call)
                     while pending:
                         apply(await events.get())
             # What arrived while the call was still running.
@@ -187,6 +194,7 @@ class HomeAssistant:
             self._url,
             proxy=None,
             open_timeout=_CONNECT_TIMEOUT_S,
+            max_size=None,  # get_states of a whole house is over the 1 MiB default
             close_timeout=0.1,
         ) as ws:
             async with asyncio.timeout(_CONNECT_TIMEOUT_S):
@@ -247,7 +255,7 @@ class HomeAssistant:
                     e.get("area_id") or device_area.get(e.get("device_id")),
                 )
                 for e in entities
-                if e["entity_id"].startswith("light.")
+                if e["entity_id"].startswith("light.") and not e.get("disabled_by")
             ],
         )
 
@@ -273,7 +281,7 @@ class HomeAssistant:
         finally:
             del self._pending[msg_id]
         if not reply["success"]:
-            raise HAUnreachable(f"Home Assistant refused {payload['type']}: {reply}")
+            raise _Refused(f"Home Assistant refused {payload['type']}: {reply}")
         return reply.get("result")
 
     # ruff: enable[ANN401]
