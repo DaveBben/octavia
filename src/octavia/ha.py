@@ -16,7 +16,7 @@ from typing import Any, Literal
 import websockets
 from websockets.asyncio.client import ClientConnection
 
-from octavia.exceptions import OctaviaError
+from octavia.exceptions import HAUnreachableError
 from octavia.registry import Area, Light, Registry
 
 logger = logging.getLogger(__name__)
@@ -28,10 +28,6 @@ _REGISTRY_EVENTS = (
     "entity_registry_updated",
     "device_registry_updated",
 )
-
-
-class HAUnreachableError(OctaviaError):
-    """Raised when Home Assistant is down, restarting, or does not answer."""
 
 
 class _RefusedError(HAUnreachableError):

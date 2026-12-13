@@ -12,8 +12,8 @@ import pytest
 import websockets
 from websockets.asyncio.server import Server, ServerConnection, serve
 
-from octavia.exceptions import OctaviaError
-from octavia.ha import HAUnreachableError, HomeAssistant, SwitchResult
+from octavia.exceptions import HAUnreachableError, OctaviaError
+from octavia.ha import HomeAssistant, SwitchResult
 from octavia.registry import Area, Light, Registry
 
 pytestmark = pytest.mark.integration
