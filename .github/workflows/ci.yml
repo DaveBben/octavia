@@ -1,0 +1,84 @@
+name: CI
+
+# Push runs on main only, so a pull request's branch is checked once, by its
+# pull_request run.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [feature/v1.0.0]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: true
+
+      - run: uv sync --locked
+
+      # One step per check, so the run page names the one that failed.
+      - name: Format
+        run: uv run ruff format --check .
+      - name: Lint
+        run: uv run ruff check .
+      - name: Types
+        run: uv run mypy src tests .claude/hooks/guard.py .claude/hooks/gate.py
+      - name: Import contracts
+        run: uv run lint-imports
+      - name: Semgrep rules
+        run: uv run semgrep --config .semgrep --error --quiet
+      - name: Hook self-tests
+        run: |
+          python3 .claude/hooks/guard.py --self-test
+          python3 .claude/hooks/gate.py --self-test
+      - name: Dead code
+        run: uv run vulture
+      - name: Dependencies declared and used
+        run: uv run deptry src
+      # --offline: on Gitea, github.token is a Gitea token, which GitHub rejects.
+      - name: Workflow security
+        run: uv run zizmor --offline .github
+      # Reported as a warning, never gated: see the pip-audit step in ./check.
+      - name: Vulnerability audit
+        run: >-
+          uv run pip-audit --skip-editable ||
+          echo "::warning title=Known vulnerabilities::pip-audit found some (see this step's log).
+          Upgrade each where a fix is allowed: uv lock --upgrade-package <name>"
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      # Run every version to completion so a floor-only break is visible.
+      fail-fast: false
+      matrix:
+        # The spec (D5) fixes Python 3.12, and requires-python allows only that.
+        python-version: ["3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+
+      - run: uv sync --locked
+
+      # HYPOTHESIS_PROFILE=ci: the thorough profile in tests/conftest.py.
+      - run: uv run pytest --cov
+        env:
+          HYPOTHESIS_PROFILE: ci
