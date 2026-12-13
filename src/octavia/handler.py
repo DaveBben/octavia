@@ -201,6 +201,10 @@ class Handler:
         if len(switches) < len(intents):
             other = next(i for i in intents if not isinstance(i, SwitchAreas))
             return _NOT_A_SWITCH[type(other)]
+        if not self.lights.registry_read:
+            return (
+                Phrase.CANT_REACH_HA
+            )  # down since start: no area is known yet (AC-11)
         unknown = unreachable = False
         results: list[SwitchResult] = []
         for switch in switches:
