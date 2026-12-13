@@ -73,6 +73,11 @@ class HomeAssistant:
         """The last registry read; it stays while Home Assistant is down."""
         return self._registry
 
+    @property
+    def registry_read(self) -> bool:
+        """Whether the registry has been read from Home Assistant at least once."""
+        return False
+
     async def connect(self) -> None:
         """Start the background connection and wait for its first attempt.
 

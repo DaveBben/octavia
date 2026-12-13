@@ -55,6 +55,9 @@ class Lights(Protocol):
     @property
     def registry(self) -> Registry: ...
 
+    @property
+    def registry_read(self) -> bool: ...
+
     async def switch(
         self, entity_ids: list[str], state: Literal["on", "off"]
     ) -> SwitchResult: ...

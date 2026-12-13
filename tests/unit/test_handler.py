@@ -119,6 +119,7 @@ class FakeLights:
     down_from_call: int | None = None  # this call and the ones after it fail
     takes_s: float = 0.0
     registry: Registry = REGISTRY
+    registry_read: bool = True  # False: down since Octavia started
     calls: list[tuple[list[str], str]] = field(default_factory=list)
     # When set, the first switch waits for it; `switching` is set when it starts.
     hold: asyncio.Event | None = None
@@ -998,3 +999,64 @@ async def test_a_request_that_fails_before_its_reply_is_still_logged() -> None:
     entry = w.log.entries[0]
     assert entry.transcript == "Octavia"
     assert entry.outcome is None
+
+
+# --- AC-11 at boot: Home Assistant down since Octavia started, so no registry ---
+
+
+@pytest.mark.anyio
+async def test_a_request_with_home_assistant_down_since_boot_says_cant_reach_it() -> (
+    None
+):
+    said = "Octavia, turn on the living room"
+    w = world(
+        [said],
+        model={said: [on("living room")]},
+        registry=Registry(),
+        registry_read=False,
+        reachable=False,
+    )
+
+    assert await w.handler.handle(utterance()) == "cant_reach_ha"
+    assert w.said() == ["cant_reach_ha.wav"]
+    assert w.lights.calls == []
+
+
+@pytest.mark.anyio
+async def test_all_the_lights_with_home_assistant_down_since_boot_says_cant_reach_it() -> (
+    None
+):
+    w = world(
+        ["Octavia, turn off all the lights"],
+        registry=Registry(),
+        registry_read=False,
+        reachable=False,
+    )
+
+    assert await w.handler.handle(utterance()) == "cant_reach_ha"
+    assert w.lights.calls == []
+
+
+@pytest.mark.anyio
+async def test_talk_about_octavia_with_home_assistant_down_since_boot_stays_silent() -> (
+    None
+):
+    said = "did Octavia turn the lights off?"
+    w = world(
+        [said],
+        model={said: [NotAddressed()]},
+        registry=Registry(),
+        registry_read=False,
+    )
+
+    assert await w.handler.handle(utterance()) is None
+    assert w.said() == []
+
+
+@pytest.mark.anyio
+async def test_an_unknown_area_once_the_registry_is_read_still_says_couldnt() -> None:
+    # already passing: guards that only an unread registry turns unknown into CANT_REACH_HA.
+    said = "Octavia, turn on the attic"
+    w = world([said], model={said: [on("attic")]}, registry_read=True)
+
+    assert await w.handler.handle(utterance()) == "couldnt"
