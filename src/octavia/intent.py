@@ -210,3 +210,25 @@ def _switch(call: dict[str, Any]) -> SwitchAreas:
     ):
         raise ModelUnavailable(f"bad arguments {arguments!r}")
     return SwitchAreas(areas, state)
+
+
+class ModelUnavailableError(OctaviaError):  # stub
+    pass
+
+
+class Interpreter:  # stub
+    def __init__(
+        self,
+        llm_url: str,
+        model: str,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        del llm_url, model, transport
+
+    async def interpret(self, transcript: str, areas: list[str]) -> list[Intent]:
+        del transcript, areas
+        return []
+
+    async def aclose(self) -> None:
+        return None

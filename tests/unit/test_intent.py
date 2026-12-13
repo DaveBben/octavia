@@ -13,12 +13,12 @@ import pytest
 from octavia.exceptions import OctaviaError
 from octavia.intent import (
     Intent,
-    ModelUnavailable,
+    Interpreter,
+    ModelUnavailableError,
     NoRequest,
     NotAddressed,
     SwitchAreas,
     Unsupported,
-    interpret,
 )
 
 LLM_URL = "http://ai.test:8080/v1"
@@ -77,24 +77,21 @@ class Fake:
 
 
 @pytest.fixture
-async def fake() -> AsyncIterator[tuple[Fake, httpx.AsyncClient]]:
+async def fake() -> AsyncIterator[tuple[Fake, Interpreter]]:
     server = Fake()
-    async with httpx.AsyncClient(transport=httpx.MockTransport(server.handle)) as c:
-        yield server, c
+    interpreter = Interpreter(
+        LLM_URL, MODEL, transport=httpx.MockTransport(server.handle)
+    )
+    yield server, interpreter
+    await interpreter.aclose()
 
 
 async def ask(
-    client: httpx.AsyncClient,
+    interpreter: Interpreter,
     transcript: str = "octavia turn on the living room",
     areas: list[str] | None = None,
 ) -> list[Intent]:
-    return await interpret(
-        transcript,
-        AREAS if areas is None else areas,
-        llm_url=LLM_URL,
-        model=MODEL,
-        client=client,
-    )
+    return await interpreter.interpret(transcript, AREAS if areas is None else areas)
 
 
 # --- what is sent ---
@@ -102,7 +99,7 @@ async def ask(
 
 @pytest.mark.anyio
 async def test_it_posts_to_chat_completions_under_the_llm_url(
-    fake: tuple[Fake, httpx.AsyncClient],
+    fake: tuple[Fake, Interpreter],
 ) -> None:
     server, client = fake
 
@@ -115,7 +112,7 @@ async def test_it_posts_to_chat_completions_under_the_llm_url(
 
 @pytest.mark.anyio
 async def test_it_names_the_configured_model_and_asks_for_the_prompt_cache(
-    fake: tuple[Fake, httpx.AsyncClient],
+    fake: tuple[Fake, Interpreter],
 ) -> None:
     server, client = fake
 
@@ -128,7 +125,7 @@ async def test_it_names_the_configured_model_and_asks_for_the_prompt_cache(
 
 @pytest.mark.anyio
 async def test_it_offers_one_tool_set_area_lights_with_areas_and_state(
-    fake: tuple[Fake, httpx.AsyncClient],
+    fake: tuple[Fake, Interpreter],
 ) -> None:
     server, client = fake
 
@@ -148,7 +145,7 @@ async def test_it_offers_one_tool_set_area_lights_with_areas_and_state(
 
 @pytest.mark.anyio
 async def test_the_transcript_and_every_area_name_reach_the_model(
-    fake: tuple[Fake, httpx.AsyncClient],
+    fake: tuple[Fake, Interpreter],
 ) -> None:
     server, client = fake
 
@@ -163,7 +160,7 @@ async def test_the_transcript_and_every_area_name_reach_the_model(
 
 @pytest.mark.anyio
 async def test_the_system_prompt_is_the_same_for_every_request(
-    fake: tuple[Fake, httpx.AsyncClient],
+    fake: tuple[Fake, Interpreter],
 ) -> None:  # it is what llama-server's prompt cache reuses
     server, client = fake
 
@@ -190,7 +187,7 @@ async def test_the_system_prompt_is_the_same_for_every_request(
     ],
 )
 async def test_a_set_area_lights_call_becomes_a_switch(
-    fake: tuple[Fake, httpx.AsyncClient],
+    fake: tuple[Fake, Interpreter],
     areas: list[str],
     state: Literal["on", "off"],
 ) -> None:
@@ -202,7 +199,7 @@ async def test_a_set_area_lights_call_becomes_a_switch(
 
 @pytest.mark.anyio
 async def test_two_calls_become_two_switches_in_the_order_given(
-    fake: tuple[Fake, httpx.AsyncClient],
+    fake: tuple[Fake, Interpreter],
 ) -> None:  # AC-18: "living room on and kitchen off"
     server, client = fake
     server.respond(
@@ -227,7 +224,7 @@ async def test_two_calls_become_two_switches_in_the_order_given(
     ],
 )
 async def test_a_word_instead_of_a_call_says_why_nothing_is_switched(
-    fake: tuple[Fake, httpx.AsyncClient], text: str, expected: Intent
+    fake: tuple[Fake, Interpreter], text: str, expected: Intent
 ) -> None:
     server, client = fake
     server.respond(reply(text=text))
@@ -240,7 +237,7 @@ async def test_a_word_instead_of_a_call_says_why_nothing_is_switched(
 
 # already passing: guards the error's place in the hierarchy (the stub defines it).
 def test_a_model_failure_is_an_octavia_error() -> None:
-    assert issubclass(ModelUnavailable, OctaviaError)
+    assert issubclass(ModelUnavailableError, OctaviaError)
 
 
 @pytest.mark.anyio
@@ -284,12 +281,12 @@ def test_a_model_failure_is_an_octavia_error() -> None:
     ],
 )
 async def test_a_failed_or_unreadable_answer_raises_model_unavailable(
-    fake: tuple[Fake, httpx.AsyncClient], response: httpx.Response
+    fake: tuple[Fake, Interpreter], response: httpx.Response
 ) -> None:
     server, client = fake
     server.respond(response)
 
-    with pytest.raises(ModelUnavailable):
+    with pytest.raises(ModelUnavailableError):
         await ask(client)
 
 
@@ -298,14 +295,62 @@ async def test_an_unreachable_server_raises_model_unavailable() -> None:
     def refuse(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as client:
-        with pytest.raises(ModelUnavailable):
-            await ask(client)
+    interpreter = Interpreter(LLM_URL, MODEL, transport=httpx.MockTransport(refuse))
+    try:
+        with pytest.raises(ModelUnavailableError):
+            await ask(interpreter)
+    finally:
+        await interpreter.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_closed_interpreter_raises_model_unavailable(
+    fake: tuple[Fake, Interpreter],
+) -> None:
+    server, interpreter = fake
+    await interpreter.aclose()
+
+    with pytest.raises(ModelUnavailableError):
+        await ask(interpreter)
+
+    assert server.requests == []
+
+
+@pytest.mark.anyio
+async def test_it_does_not_go_through_a_proxy_in_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # the transcript stays in the home (AC-16)
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    body = json.dumps(
+        {"choices": [{"message": {"role": "assistant", "content": "IGNORE"}}]}
+    ).encode()
+
+    async def serve_once(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            b"Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body)
+        )
+        await writer.drain()
+        writer.close()
+
+    async with await asyncio.start_server(serve_once, "127.0.0.1", 0) as running:
+        port = running.sockets[0].getsockname()[1]
+        interpreter = Interpreter(f"http://127.0.0.1:{port}/v1", MODEL)
+        try:
+            assert await ask(interpreter) == [NotAddressed()]
+        finally:
+            await interpreter.aclose()
 
 
 @pytest.mark.anyio
 async def test_no_answer_within_2_seconds_raises_model_unavailable(
-    fake: tuple[Fake, httpx.AsyncClient],
+    fake: tuple[Fake, Interpreter],
 ) -> None:
     server, client = fake
 
@@ -316,7 +361,7 @@ async def test_no_answer_within_2_seconds_raises_model_unavailable(
     server.answer = too_slow
     started = time.monotonic()
 
-    with pytest.raises(ModelUnavailable):
+    with pytest.raises(ModelUnavailableError):
         await ask(client)
 
     assert 2.0 <= time.monotonic() - started < 2.5
