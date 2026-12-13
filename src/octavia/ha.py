@@ -134,10 +134,7 @@ class HomeAssistant:
         state: str,
         events: asyncio.Queue[dict[str, Any] | None],
     ) -> SwitchResult:
-        current = {
-            s["entity_id"]: s["state"]
-            for s in await self._command({"type": "get_states"})
-        }
+        current = await self._states(events)
         already = {e for e in entity_ids if current.get(e) == state}
         pending = {
             e
@@ -182,6 +179,20 @@ class HomeAssistant:
                 e for e in entity_ids if e not in changed and e not in already
             ),
         )
+
+    async def _states(
+        self, events: asyncio.Queue[dict[str, Any] | None]
+    ) -> dict[str, str]:
+        """Each entity's state now; drops the changes already queued in `events`."""
+        states = await self._command({"type": "get_states"})
+        # Changes read before the answer are in it already; left queued, an old
+        # one would count as the light's answer to the call.
+        # shortcut: also drops changes read in the instant after the answer, before
+        # this resumes; mark the queue in _read if that window ever matters.
+        while not events.empty():
+            if events.get_nowait() is None:
+                raise HAUnreachableError("lost the connection while switching")
+        return {s["entity_id"]: s["state"] for s in states}
 
     async def _keep_connected(self) -> None:
         while True:
