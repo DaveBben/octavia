@@ -248,6 +248,31 @@ async def test_a_score_that_dips_for_a_moment_and_rises_again_is_still_one_name(
 
 
 @pytest.mark.anyio
+async def test_no_request_is_waited_for_after_an_utterance_that_was_cut(
+    clock: FakeClock,
+) -> None:
+    heard, _ = stream(400, spans(range(10, 400)), [12], clock)
+    first = await anext(heard)
+
+    assert await heard.follow_up(first) is None
+
+
+# already passing: it guards the cap's count being per utterance, not from the
+# first wake hit ever.
+@pytest.mark.anyio
+async def test_a_later_utterance_gets_its_own_15_seconds(clock: FakeClock) -> None:
+    speech = spans(range(10, 13), range(300, 331))
+    heard, _ = stream(345, speech, [12, 300], clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [
+        [10, 11, 12],
+        list(range(300, 331)),
+    ]
+
+
+@pytest.mark.anyio
 async def test_a_hit_6_frames_after_the_last_one_is_still_the_same_name(
     clock: FakeClock,
 ) -> None:
