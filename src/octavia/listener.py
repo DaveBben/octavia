@@ -19,6 +19,10 @@ Vad = Callable[[Frame], bool]
 _RING_FRAMES = 8_000 // FRAME_MS
 _SILENCE_FRAMES = math.ceil(500 / FRAME_MS)
 _FOLLOW_UP_FRAMES = math.ceil(5_000 / FRAME_MS)
+# An utterance is cut this long after the wake hit, so talk that never stops
+# (a TV after a false wake) cannot grow it without bound.
+MAX_UTTERANCE_S = 15
+_MAX_FRAMES = MAX_UTTERANCE_S * 1_000 // FRAME_MS
 _SILERO_CHUNK = 512
 _SPEECH_SCORE = 0.5
 
@@ -104,7 +108,9 @@ class Utterances:
 
     async def _until_silence(self, heard: list[_Slot], detected_at: float) -> Utterance:
         quiet = _trailing_quiet(heard)
-        while quiet < _SILENCE_FRAMES and (read := await self._read()) is not None:
+        for _ in range(_MAX_FRAMES):
+            if quiet >= _SILENCE_FRAMES or (read := await self._read()) is None:
+                break
             heard.append(read[0])
             quiet = 0 if read[0].speech else quiet + 1
         # The utterance ends where speech did; if there was none, at the first frame.
