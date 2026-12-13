@@ -179,6 +179,10 @@ async def not_an_object(ws: ServerConnection) -> None:
     await ws.send(json.dumps(["completed"]))
 
 
+async def type_is_a_number(ws: ServerConnection) -> None:
+    await ws.send(json.dumps({"type": 42}))
+
+
 async def completed_without_text(ws: ServerConnection) -> None:
     await ws.send(json.dumps({"type": COMPLETED}))
 
@@ -208,6 +212,7 @@ FAILURES = [
     error_event,
     not_json,
     not_an_object,
+    type_is_a_number,
     completed_without_text,
     completed_with_null_text,
     completed_with_a_number,

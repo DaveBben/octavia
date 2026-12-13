@@ -32,7 +32,16 @@ class Transcriber:
         try:
             async with asyncio.timeout(TIMEOUT_S):
                 return await self._exchange(audio.astype("<i2").tobytes())
-        except Exception as error:
+        # The network and the time limit, the websocket, text that is not JSON,
+        # and JSON of the wrong shape. _exchange's own errors pass through.
+        except (
+            OSError,
+            websockets.WebSocketException,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+        ) as error:
             raise TranscriptionError(
                 "speech to text failed or ran out of time"
             ) from error
