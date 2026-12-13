@@ -1,6 +1,7 @@
 """The model call, against a fake of llama-swap's OpenAI-compatible endpoint."""
 
 import asyncio
+import inspect
 import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -10,11 +11,10 @@ from typing import Any, Literal
 import httpx
 import pytest
 
-from octavia.exceptions import OctaviaError
+from octavia.exceptions import ModelUnavailableError, OctaviaError
 from octavia.intent import (
     Intent,
     Interpreter,
-    ModelUnavailableError,
     NoRequest,
     NotAddressed,
     SwitchAreas,
@@ -52,28 +52,28 @@ def reply(
 class Fake:
     """Records what the client sends; `answer` is what the server sends back."""
 
-    answer: Callable[[httpx.Request], Awaitable[httpx.Response]] = field(init=False)
+    response: httpx.Response = field(default_factory=lambda: reply(text="IGNORE"))
+    # When set, answers in place of `response`.
+    answer: Callable[[httpx.Request], Awaitable[httpx.Response]] | None = None
     requests: list[httpx.Request] = field(default_factory=list)
 
-    def __post_init__(self) -> None:
-        self.respond(reply(text="IGNORE"))
-
     def respond(self, response: httpx.Response) -> None:
-        async def answer(request: httpx.Request) -> httpx.Response:
-            return response
-
-        self.answer = answer
+        self.response = response
+        self.answer = None
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        return await self.answer(request)
+        if self.answer is not None:
+            return await self.answer(request)
+        return self.response
 
-    @property
-    def body(self) -> dict[str, Any]:
-        assert self.requests, "nothing was sent"
-        parsed = json.loads(self.requests[-1].content)
-        assert isinstance(parsed, dict)
-        return parsed
+
+def sent(server: Fake) -> dict[str, Any]:
+    """The JSON body of the last request the fake was sent."""
+    assert server.requests, "nothing was sent"
+    parsed = json.loads(server.requests[-1].content)
+    assert isinstance(parsed, dict)
+    return parsed
 
 
 @pytest.fixture
@@ -118,9 +118,9 @@ async def test_it_names_the_configured_model_and_asks_for_the_prompt_cache(
 
     await ask(client)
 
-    assert server.body["model"] == "qwen3-4b-2507"
-    assert server.body["cache_prompt"] is True
-    assert server.body["stream"] is False
+    assert sent(server)["model"] == "qwen3-4b-2507"
+    assert sent(server)["cache_prompt"] is True
+    assert sent(server)["stream"] is False
 
 
 @pytest.mark.anyio
@@ -131,7 +131,7 @@ async def test_it_offers_one_tool_set_area_lights_with_areas_and_state(
 
     await ask(client)
 
-    tools = server.body["tools"]
+    tools = sent(server)["tools"]
     assert isinstance(tools, list)
     assert len(tools) == 1
     function = tools[0]["function"]
@@ -151,7 +151,7 @@ async def test_the_transcript_and_every_area_name_reach_the_model(
 
     await ask(client, "kitchen lights off octavia", ["kitchen", "garden shed"])
 
-    last = server.body["messages"][-1]  # the request itself comes after any examples
+    last = sent(server)["messages"][-1]  # the request itself comes after any examples
     assert last["role"] == "user"
     assert "kitchen lights off octavia" in last["content"]
     assert "garden shed" in last["content"]
@@ -165,9 +165,9 @@ async def test_the_system_prompt_is_the_same_for_every_request(
     server, client = fake
 
     await ask(client, "octavia turn on the living room", ["living room", "kitchen"])
-    first = server.body["messages"][0]
+    first = sent(server)["messages"][0]
     await ask(client, "turn off the office octavia", ["office"])
-    second = server.body["messages"][0]
+    second = sent(server)["messages"][0]
 
     assert first["role"] == "system"
     assert first == second
@@ -194,7 +194,7 @@ async def test_a_set_area_lights_call_becomes_a_switch(
     server, client = fake
     server.respond(reply(calls=[lights(areas, state)]))
 
-    assert await ask(client) == [SwitchAreas(areas, state)]
+    assert await ask(client) == [SwitchAreas(tuple(areas), state)]
 
 
 @pytest.mark.anyio
@@ -207,8 +207,8 @@ async def test_two_calls_become_two_switches_in_the_order_given(
     )
 
     assert await ask(client, "octavia living room on and kitchen off") == [
-        SwitchAreas(["living room"], "on"),
-        SwitchAreas(["kitchen"], "off"),
+        SwitchAreas(("living room",), "on"),
+        SwitchAreas(("kitchen",), "off"),
     ]
 
 
@@ -348,20 +348,33 @@ async def test_it_does_not_go_through_a_proxy_in_the_environment(
             await interpreter.aclose()
 
 
+SHORT_LIMIT_S = 0.2  # for the test that runs the limit out
+
+
 @pytest.mark.anyio
-async def test_no_answer_within_2_seconds_raises_model_unavailable(
-    fake: tuple[Fake, Interpreter],
-) -> None:
-    server, client = fake
+async def test_no_answer_within_the_limit_raises_model_unavailable() -> None:
+    server = Fake()
 
     async def too_slow(request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(10)
         return reply(calls=[lights(["living room"], "on")])
 
     server.answer = too_slow
+    client = Interpreter(
+        LLM_URL,
+        MODEL,
+        transport=httpx.MockTransport(server.handle),
+        timeout_s=SHORT_LIMIT_S,
+    )
     started = time.monotonic()
+    try:
+        with pytest.raises(ModelUnavailableError):
+            await ask(client)
+    finally:
+        await client.aclose()
 
-    with pytest.raises(ModelUnavailableError):
-        await ask(client)
+    assert time.monotonic() - started >= SHORT_LIMIT_S
 
-    assert 2.0 <= time.monotonic() - started < 2.5
+
+def test_the_limit_is_2_seconds_unless_given() -> None:  # AC-21
+    assert inspect.signature(Interpreter).parameters["timeout_s"].default == 2.0

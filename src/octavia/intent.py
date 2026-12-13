@@ -7,14 +7,10 @@ from typing import Any, Literal
 
 import httpx
 
-from octavia.exceptions import OctaviaError
+from octavia.exceptions import ModelUnavailableError
 
 # Past this, from sending the request to the complete answer, the caller is told (AC-21).
 TIMEOUT_S = 2.0
-
-
-class ModelUnavailableError(OctaviaError):
-    """Raised when the model fails, answers badly, or takes longer than it may."""
 
 
 @dataclass(frozen=True)

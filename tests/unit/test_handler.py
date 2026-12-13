@@ -242,11 +242,11 @@ def with_on(*entity_ids: str) -> dict[str, str]:
 
 
 def on(*areas: str) -> SwitchAreas:
-    return SwitchAreas(list(areas), "on")
+    return SwitchAreas(tuple(areas), "on")
 
 
 def off(*areas: str) -> SwitchAreas:
-    return SwitchAreas(list(areas), "off")
+    return SwitchAreas(tuple(areas), "off")
 
 
 # --- AC-1 and the plain path: rules first, the model only when they can't ---

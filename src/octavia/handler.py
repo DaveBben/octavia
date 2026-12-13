@@ -14,12 +14,15 @@ import numpy as np
 import numpy.typing as npt
 
 from octavia import areas, phrases, rules
-from octavia.exceptions import HAUnreachableError, TranscriptionError
+from octavia.exceptions import (
+    HAUnreachableError,
+    ModelUnavailableError,
+    TranscriptionError,
+)
 from octavia.gate import addressed
 from octavia.ha import SwitchResult
 from octavia.intent import (
     Intent,
-    ModelUnavailableError,
     NoRequest,
     NotAddressed,
     SwitchAreas,
