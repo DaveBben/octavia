@@ -279,3 +279,17 @@ def test_a_name_with_more_numbers_than_said_matches_nothing() -> None:  # AC-19 
 def test_a_labels_own_number_counts_not_the_areas_other_labels() -> None:  # AC-19 row 4
     r = reg([("s", "Bedroom Suite"), ("r2", "Room 2")], ["s", "r2"], {"Den 2": "s"})
     assert resolve("bedroom 2", r) == Area("r2", "Room 2")
+
+
+def test_a_shared_number_does_not_carry_an_unrelated_name() -> (
+    None
+):  # AC-19 row 4, AC-9
+    r = reg([("b", "Bedroom"), ("o3", "Office 3")], ["b", "o3"])
+    assert resolve("bedroom 3", r) is None
+
+
+def test_a_shared_number_does_not_match_another_unrelated_pair() -> (
+    None
+):  # AC-19 row 4, AC-9
+    r = reg([("a2", "Attic 2"), ("k", "Kitchen")], ["a2", "k"])
+    assert resolve("garage 2", r) is None
