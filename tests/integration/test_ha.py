@@ -8,6 +8,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Literal
 
+import anyio.lowlevel
 import pytest
 import websockets
 from websockets.asyncio.server import Server, ServerConnection, serve
@@ -906,6 +907,36 @@ async def test_losing_the_connection_while_waiting_for_the_lights_raises_unreach
 
     with pytest.raises(HAUnreachableError):
         await ha.switch(LIVING_ROOM, "on")
+
+
+@pytest.mark.anyio
+async def test_closing_the_client_while_a_switch_watches_its_lights_raises_unreachable(
+    fake: FakeHA, connect: Connect
+) -> None:
+    fake.stuck = {SOFA}
+    ha = await connect(fake.url, switch_timeout_s=5.0)
+    switching = asyncio.ensure_future(ha.switch([SOFA], "on"))
+    await assert_eventually(lambda: bool(fake.calls()))
+
+    await ha.aclose()
+
+    with pytest.raises(HAUnreachableError):
+        await switching
+
+
+@pytest.mark.anyio
+async def test_closing_the_client_while_it_is_still_connecting_lets_connect_return(
+    fake: FakeHA,
+) -> None:
+    fake.silent_auth = True
+    ha = HomeAssistant(fake.url, TOKEN)
+    connecting = asyncio.ensure_future(ha.connect())
+    await anyio.lowlevel.checkpoint()  # connect() has started its connection
+
+    await ha.aclose()
+
+    async with asyncio.timeout(0.5):
+        await connecting
 
 
 @pytest.mark.anyio
