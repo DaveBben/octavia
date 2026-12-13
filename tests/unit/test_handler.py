@@ -873,7 +873,7 @@ async def test_a_request_after_a_bare_name_is_timed_from_its_own_last_word() -> 
     request = Utterance(np.full(3_200, 2, dtype=np.int16), 98.0, ended_at=104.0)
     w.follow_up.then = request
     w.follow_up.clock = w.lights.clock
-    w.follow_up.returns_at = 104.5  # the listener's 500 ms of silence after it
+    w.follow_up.returns_at = 104.6  # 600 ms after it: not the bare name's 500
     bare = Utterance(np.full(1_600, 1, dtype=np.int16), 98.0, ended_at=99.5)
 
     await w.handler.handle(bare)
@@ -882,11 +882,11 @@ async def test_a_request_after_a_bare_name_is_timed_from_its_own_last_word() -> 
     entry = w.log.entries[0]
     assert entry.ts == datetime(2026, 12, 20, 19, 2, 15, 981_000, tzinfo=UTC)
     assert entry.ms == {
-        "endpoint": 500,
+        "endpoint": 600,
         "stt": 212,  # the request's own transcription, not the bare name's too
         "model": None,
         "ha": 160,
-        "total": 872,
+        "total": 972,
     }
 
 
@@ -978,3 +978,23 @@ async def test_a_reply_that_fails_to_play_is_logged_and_the_next_request_is_hand
         "Octavia, turn off the kitchen",
     ]
     assert [e.outcome for e in w.log.entries] == ["SUCCESS", "ALREADY_OFF"]
+
+
+@pytest.mark.anyio
+async def test_a_request_that_fails_before_its_reply_is_still_logged() -> None:
+    """Design: one log line per request after the gate, even one lost to a fault."""
+    w = world(["Octavia"])
+
+    async def broken(utt: Utterance) -> Utterance | None:
+        await asyncio.sleep(0)
+        raise RuntimeError("the listener is already reading")
+
+    w.handler.follow_up = broken
+
+    with pytest.raises(RuntimeError):
+        await w.handler.handle(utterance())
+
+    assert len(w.log.entries) == 1
+    entry = w.log.entries[0]
+    assert entry.transcript == "Octavia"
+    assert entry.outcome is None
