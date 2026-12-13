@@ -260,3 +260,16 @@ def test_the_matched_alias_number_counts_not_the_names() -> None:  # AC-19 row 4
 def test_a_number_word_with_punctuation_still_counts() -> None:  # AC-19 row 4
     r = reg([("b1", "Bedroom 1"), ("b2", "Bedroom 2")], ["b1", "b2"])
     assert resolve("bedroom three.", r) is None
+
+
+def test_said_number_filters_candidates_before_scoring() -> None:  # AC-19 row 4
+    r = reg(
+        [("s", "Bedroom Suite"), ("r2", "Room 2"), ("k", "Kitchen")], ["s", "r2", "k"]
+    )
+    assert resolve("bedroom 2", r) == Area("r2", "Room 2")
+
+
+# already passing: whole number list must be equal, not just contained
+def test_a_name_with_more_numbers_than_said_matches_nothing() -> None:  # AC-19 row 4
+    r = reg([("f2", "Floor 2 Bedroom 2"), ("k", "Kitchen")], ["f2", "k"])
+    assert resolve("bedroom 2", r) is None
