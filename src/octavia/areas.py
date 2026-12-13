@@ -35,8 +35,12 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[^\W\d_]+", re.sub(r"\d+", lambda m: f" {_spell(m[0])} ", text))
 
 
-def _sound(text: str) -> str:
-    return " ".join(jellyfish.metaphone(word) for word in _words(text))
+def _sound(text: str, *, skip_numbers: bool = False) -> str:
+    return " ".join(
+        jellyfish.metaphone(w)
+        for w in _words(text)
+        if not (skip_numbers and w in _ONES)
+    )
 
 
 def _numbers(text: str) -> list[str]:
@@ -53,12 +57,14 @@ def resolve(spoken: str, registry: Registry) -> Area | None:
     names = [(n.lower(), a) for a in registry.areas for n in (a.name, *a.aliases)]
     area = next((a for n, a in names if n == heard), None)
     if area is None:
-        best, sound, said = 0.0, _sound(heard), _numbers(heard)
+        said = _numbers(heard)
+        best, sound = 0.0, _sound(heard, skip_numbers=bool(said))
         for n, a in names:
-            # A number said filters first: "bedroom 3" is not "bedroom 2", nor "guest bedroom".
+            # A number said filters first ("bedroom 3" is not "bedroom 2", nor "guest
+            # bedroom"), then drops out of the comparison, or it would carry unrelated names.
             if said and _numbers(n) != said:
                 continue
-            score = fuzz.ratio(sound, _sound(n))
+            score = fuzz.ratio(sound, _sound(n, skip_numbers=bool(said)))
             if score > best:
                 best, area = score, a
         if best < THRESHOLD:
