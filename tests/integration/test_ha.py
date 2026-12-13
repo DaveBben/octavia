@@ -58,6 +58,12 @@ ENTITIES: list[dict[str, Any]] = [
         "device_id": None,
         "disabled_by": "user",
     },
+    {
+        "entity_id": "light.old_strip",
+        "area_id": "living_room",
+        "device_id": None,
+        "disabled_by": "integration",
+    },
 ]
 
 
@@ -164,7 +170,8 @@ class FakeHA:
 
     async def _handle(self, ws: ServerConnection) -> None:
         if self.silent_auth:
-            await asyncio.sleep(30)
+            await ws.wait_closed()
+            return
         await ws.send(json.dumps({"type": "auth_required"}))
         auth = json.loads(await ws.recv())
         if auth.get("access_token") != TOKEN:
@@ -572,6 +579,7 @@ async def test_a_call_home_assistant_refuses_after_switching_three_lights_still_
 ) -> None:
     fake.refuse_call = True  # one light's integration raised; the others switched
     fake.stuck = {FLOOR_LAMP}
+    fake.delays = {SOFA: 0.2}  # this one changes after the refusal came back
     ha = await connect(fake.url)
 
     result = await ha.switch(LIVING_ROOM, "on")
@@ -641,6 +649,40 @@ async def test_a_home_assistant_that_stops_answering_after_connecting_is_given_u
 
     assert time.monotonic() - started < 3.0
     assert fake.calls() == []
+
+
+@pytest.mark.anyio
+async def test_a_home_assistant_that_goes_silent_after_connecting_is_given_up_on_in_one_wait(
+    fake: FakeHA, connect: Connect
+) -> None:
+    ha = await connect(fake.url)
+    fake.ignore = {
+        "subscribe_events",
+        "get_states",
+        "call_service",
+        "unsubscribe_events",
+    }
+    started = time.monotonic()
+
+    with pytest.raises(HAUnreachable):
+        await ha.switch(LIVING_ROOM, "on")
+
+    assert time.monotonic() - started < 2.5  # not a second wait for the unsubscribe
+
+
+@pytest.mark.anyio
+async def test_a_service_call_answered_after_two_seconds_still_counts_the_lights_that_switched(
+    fake: FakeHA, connect: Connect
+) -> None:
+    fake.reply_delay = 2.5  # as when an integration waits on an unplugged bulb
+    fake.stuck = {FLOOR_LAMP}
+    ha = await connect(fake.url, switch_timeout_s=3.0)
+
+    result = await ha.switch(LIVING_ROOM, "on")
+
+    assert result == SwitchResult(
+        changed=[SOFA, SHELF, CEILING], already=[], unresponsive=[FLOOR_LAMP]
+    )
 
 
 @pytest.mark.anyio
