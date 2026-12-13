@@ -2,9 +2,11 @@ from collections.abc import AsyncIterator, Iterable
 
 import numpy as np
 import pytest
+import torch
 
-from octavia.audio import FRAME_SAMPLES, Frame
+from octavia.audio import FRAME_SAMPLES, AudioIn, Frame
 from octavia.listener import Utterance, Utterances, Vad, default_vad, utterances
+from octavia.wake import WakeDetector
 
 START = 100.0
 FRAME_S = 0.08
@@ -32,7 +34,7 @@ class FakeClock:
         return self.now
 
 
-class FakeAudio:
+class FakeAudio(AudioIn):
     """`count` frames numbered from 0, each arriving 80 ms after the last."""
 
     def __init__(self, count: int, clock: FakeClock) -> None:
@@ -45,7 +47,7 @@ class FakeAudio:
             yield frame(number)
 
 
-class FakeWake:
+class FakeWake(WakeDetector):
     def __init__(self, hits: Iterable[int]) -> None:
         self.hits = set(hits)
         self.fed: list[int] = []
@@ -70,7 +72,7 @@ def stream(
     count: int, speech: set[int], hits: Iterable[int], clock: FakeClock
 ) -> tuple[Utterances, FakeWake]:
     wake = FakeWake(hits)
-    heard = utterances(FakeAudio(count, clock), wake, vad=vad_for(speech))  # type: ignore[arg-type]
+    heard = utterances(FakeAudio(count, clock), wake, vad=vad_for(speech))
     return heard, wake
 
 
@@ -310,8 +312,8 @@ class FakeSilero:
         self.chunks: list[list[float]] = []
         self.rates: list[int] = []
 
-    def __call__(self, chunk: object, rate: int) -> "FakeSilero":
-        self.chunks.append(list(chunk.tolist()))  # type: ignore[attr-defined]
+    def __call__(self, chunk: torch.Tensor, rate: int) -> "FakeSilero":
+        self.chunks.append([float(v) for v in chunk])
         self.rates.append(rate)
         return self
 

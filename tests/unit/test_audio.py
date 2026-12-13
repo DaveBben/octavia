@@ -1,6 +1,6 @@
 import asyncio
 import wave
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -110,7 +110,8 @@ async def test_closing_the_frames_closes_the_stream(
     await pull(frames, input_streams, block_of(0))
     assert not input_streams[0].closed
 
-    await frames.aclose()  # type: ignore[attr-defined]
+    assert isinstance(frames, AsyncGenerator)
+    await frames.aclose()
 
     assert input_streams[0].closed
 
