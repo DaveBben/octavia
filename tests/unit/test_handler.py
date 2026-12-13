@@ -1,6 +1,7 @@
 """The handler: one request from utterance to one reply and one log line, with fakes."""
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -98,10 +99,13 @@ class FakeInterpreter:
     clock: FakeClock
     takes_s: float = 0.0
     asked: list[tuple[str, list[str]]] = field(default_factory=list)
+    meanwhile: Callable[[], None] | None = None  # what happens while the model thinks
 
     async def interpret(self, transcript: str, areas: list[str]) -> list[Intent]:
         self.asked.append((transcript, areas))
         self.clock.t += self.takes_s
+        if self.meanwhile is not None:
+            self.meanwhile()
         answer = self.answers[transcript]
         if isinstance(answer, Exception):
             raise answer
@@ -1060,3 +1064,41 @@ async def test_an_unknown_area_once_the_registry_is_read_still_says_couldnt() ->
     w = world([said], model={said: [on("attic")]}, registry_read=True)
 
     assert await w.handler.handle(utterance()) == "couldnt"
+
+
+@pytest.mark.anyio
+async def test_a_registry_read_but_empty_says_couldnt_not_cant_reach() -> None:
+    # already passing: checking for an empty registry instead of registry_read fails it.
+    said = "Octavia, turn on the living room"
+    w = world(
+        [said],
+        model={said: [on("living room")]},
+        registry=Registry(),
+        registry_read=True,
+    )
+
+    assert await w.handler.handle(utterance()) == "couldnt"
+
+
+@pytest.mark.anyio
+async def test_a_registry_read_while_the_model_thinks_is_used_for_the_request() -> None:
+    said = "Octavia, could you get the living room going"
+    w = world(
+        [said],
+        model={said: [on("living room")]},
+        registry=Registry(),
+        registry_read=False,
+    )
+
+    def home_assistant_answers() -> None:
+        w.lights.registry = REGISTRY
+        w.lights.registry_read = True
+
+    w.interpreter.meanwhile = home_assistant_answers
+
+    outcome = await w.handler.handle(utterance())
+
+    # Decided myself: the registry and whether it was read are taken at one moment, before
+    # the model; an unknown area from the old empty registry would say "couldnt".
+    assert outcome == "cant_reach_ha"
+    assert w.lights.calls == []

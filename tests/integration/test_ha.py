@@ -932,3 +932,16 @@ async def test_a_registry_once_read_stays_read_while_home_assistant_is_down(
         await ha.switch(LIVING_ROOM, "on")
 
     assert ha.registry_read is True
+
+
+@pytest.mark.anyio
+async def test_signing_in_without_the_registry_answered_is_not_a_registry_read(
+    fake: FakeHA, connect: Connect, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # already passing: setting registry_read on sign-in rather than on the read fails it.
+    monkeypatch.setattr(HomeAssistant, "command_timeout_s", COMMAND_TIMEOUT_S)
+    fake.ignore = {"config/area_registry/list"}  # restarting: signs in, lists nothing
+
+    ha = await connect(fake.url)
+
+    assert ha.registry_read is False

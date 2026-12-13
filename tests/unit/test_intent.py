@@ -352,11 +352,16 @@ SHORT_LIMIT_S = 0.2  # for the test that runs the limit out
 
 
 @pytest.mark.anyio
-async def test_no_answer_within_the_limit_raises_model_unavailable() -> None:
+async def test_no_answer_within_the_limit_raises_model_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # already passing: a client that ignores timeout_s now fails it, not only the 1 s budget.
+    # The module's own limit is longer than the answer takes: only timeout_s can fail it.
+    monkeypatch.setattr("octavia.intent.TIMEOUT_S", 4 * SHORT_LIMIT_S)
     server = Fake()
 
     async def too_slow(request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(10)
+        await asyncio.sleep(2 * SHORT_LIMIT_S)
         return reply(calls=[lights(["living room"], "on")])
 
     server.answer = too_slow
