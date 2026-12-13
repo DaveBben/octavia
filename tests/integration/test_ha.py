@@ -935,8 +935,8 @@ async def test_closing_the_client_while_it_is_still_connecting_lets_connect_retu
 
     await ha.aclose()
 
-    async with asyncio.timeout(0.5):
-        await connecting
+    finished, _ = await asyncio.wait({connecting}, timeout=0.5)
+    assert finished == {connecting}
 
 
 @pytest.mark.anyio
