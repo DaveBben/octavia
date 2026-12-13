@@ -48,6 +48,7 @@ def off(*areas: str) -> SwitchAreas:
         ("octavia, living room lights on", [on("living room")]),
         ("Octavia, turn the office lights on", [on("office")]),
         ("octavia turn the kitchen off", [off("kitchen")]),
+        ("octavia turn the office light on", [on("office")]),
         ("octavia, turn off the study", [off("study")]),  # an alias
         ("octavia turn on the kitchen island", [on("kitchen island")]),
         ("octavia turn on the kitchen", [on("kitchen")]),
@@ -72,6 +73,10 @@ def test_a_plain_request_for_one_area_is_understood(
         ("turn on the lights octavia", [on("HERE")]),
         ("octavia turn on the lights in here", [on("HERE")]),
         ("octavia, turn the lights on", [on("HERE")]),
+        ("octavia lights on", [on("HERE")]),
+        ("octavia turn off in here", [off("HERE")]),
+        ("turn off lights in here octavia", [off("HERE")]),
+        ("octavia turn all the lights off", [off("ALL")]),
         ("could you octavia turn the lights off", [off("HERE")]),
     ],
 )
@@ -124,6 +129,8 @@ def test_an_area_whose_own_name_has_and_in_it_is_one_area() -> None:
 # --- when unsure it says None, so the model decides ---
 
 
+# already passing: guards that the rules never take talk, a request they can't do,
+# garble or an unknown area for a switch (the stub returns None for everything).
 @pytest.mark.parametrize(
     "said",
     [
@@ -141,6 +148,8 @@ def test_an_area_whose_own_name_has_and_in_it_is_one_area() -> None:
         "Octavia, turn the kitchen",
         "Octavia, turn on the kitchen off",
         "octavia turn on the living room octavia kitchen",
+        "octavia living room on and the kitchen",  # which state is the kitchen's?
+        "octavia turn on the living room and",
         "octavia",
         "",
     ],
@@ -151,6 +160,7 @@ def test_talk_unsupported_garbled_and_unknown_areas_go_to_the_model(
     assert parse(said, REGISTRY) is None
 
 
+# already passing: guards that "lights" or "all" with a room named is not widened.
 @pytest.mark.parametrize(
     "said",
     [

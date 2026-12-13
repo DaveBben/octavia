@@ -235,6 +235,7 @@ async def test_a_word_instead_of_a_call_says_why_nothing_is_switched(
 # --- AC-21: the model fails ---
 
 
+# already passing: guards the error's place in the hierarchy (the stub defines it).
 def test_a_model_failure_is_an_octavia_error() -> None:
     assert issubclass(ModelUnavailable, OctaviaError)
 
