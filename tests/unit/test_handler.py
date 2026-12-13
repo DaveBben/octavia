@@ -149,12 +149,15 @@ class FakePlayer:
     played: list[Path] = field(default_factory=list)
     done: asyncio.Event = field(default_factory=asyncio.Event)
     expected: int = 1
+    fails: int = 0  # this many plays, the first ones, raise as a lost sink would
 
     async def play(self, wav: Path) -> None:
         self.played.append(wav)
         self.clock.t += 0.4  # a reply takes time: it is not part of the timings
         if len(self.played) >= self.expected:
             self.done.set()
+        if len(self.played) <= self.fails:
+            raise OSError("the speaker sink is gone")
 
 
 @dataclass
@@ -171,9 +174,13 @@ class FakeFollowUp:
 
     then: Utterance | None
     asked: list[Utterance] = field(default_factory=list)
+    clock: FakeClock | None = None  # when set, moved on to `returns_at`
+    returns_at: float = 0.0
 
     async def __call__(self, utt: Utterance) -> Utterance | None:
         self.asked.append(utt)
+        if self.clock is not None:
+            self.clock.t = self.returns_at
         return self.then
 
 
@@ -853,3 +860,121 @@ async def test_a_request_the_rules_read_logs_no_model_time() -> None:
         "ha": 250,
         "total": 1150,
     }
+
+
+# --- From review ---
+
+
+@pytest.mark.anyio
+async def test_a_request_after_a_bare_name_is_timed_from_its_own_last_word() -> None:
+    w = world(["Octavia…", "Octavia… turn on the living room"])
+    w.transcriber.takes_s = 0.212
+    w.lights.takes_s = 0.160
+    request = Utterance(np.full(3_200, 2, dtype=np.int16), 98.0, ended_at=104.0)
+    w.follow_up.then = request
+    w.follow_up.clock = w.lights.clock
+    w.follow_up.returns_at = 104.5  # the listener's 500 ms of silence after it
+    bare = Utterance(np.full(1_600, 1, dtype=np.int16), 98.0, ended_at=99.5)
+
+    await w.handler.handle(bare)
+
+    assert len(w.log.entries) == 1
+    entry = w.log.entries[0]
+    assert entry.ts == datetime(2026, 12, 20, 19, 2, 15, 981_000, tzinfo=UTC)
+    assert entry.ms == {
+        "endpoint": 500,
+        "stt": 212,  # the request's own transcription, not the bare name's too
+        "model": None,
+        "ha": 160,
+        "total": 872,
+    }
+
+
+@pytest.mark.anyio
+async def test_speech_to_text_failing_on_the_request_after_a_bare_name_says_couldnt() -> (
+    None
+):
+    # already passing: a failed follow-up transcription mapped to DIDNT_CATCH fails it.
+    w = world(["Octavia", TranscriptionError("over 2 s")], follow_up=utterance(2))
+
+    assert await w.handler.handle(utterance(1)) == "couldnt"
+    assert w.lights.calls == []
+    assert w.log.entries[0].outcome == "COULDNT"
+
+
+@pytest.mark.anyio
+async def test_the_speakers_room_is_found_by_its_id_not_its_name() -> None:
+    # already passing: finding the speaker's room by name or by sound fails it.
+    renamed = Registry(
+        areas=(Area("office", "Study"), Area("study_nook", "Office")),
+        lights=(
+            Light("light.desk", "study_nook"),
+            Light("light.shelf", "office"),
+            Light("light.reading", "office"),
+        ),
+    )
+    states = dict.fromkeys(["light.desk", "light.shelf", "light.reading"], "on")
+    w = world(
+        ["Octavia, turn off the lights"],
+        states=states,
+        speaker_area_id="office",
+        registry=renamed,
+    )
+
+    assert await w.handler.handle(utterance()) == "success"
+    assert w.lights.calls == [(["light.shelf", "light.reading"], "off")]
+
+
+@pytest.mark.anyio
+async def test_unresponsive_lights_of_every_area_are_logged() -> None:
+    # already passing: logging only the last switch's unresponsive lights fails it.
+    w = world(
+        ["Octavia, living room on and kitchen off"],
+        states=with_on(*KITCHEN),
+        unresponsive={LIVING_ROOM[1], KITCHEN[1]},
+    )
+
+    assert await w.handler.handle(utterance()) == "some_lights"
+    assert w.log.entries[0].unresponsive == [LIVING_ROOM[1], KITCHEN[1]]
+
+
+@pytest.mark.anyio
+async def test_an_unknown_area_in_the_first_part_does_not_stop_the_second() -> None:
+    # already passing: kills the mutant that stops at the first part with no lights.
+    said = "Octavia, attic on and kitchen off"
+    w = world(
+        [said],
+        model={said: [on("attic"), off("kitchen")]},
+        states=with_on(*KITCHEN),
+    )
+
+    assert await w.handler.handle(utterance()) == "couldnt"
+    assert w.lights.calls == [(list(KITCHEN), "off")]
+    assert states_of(w, KITCHEN) == ["off"] * 2
+
+
+@pytest.mark.anyio
+async def test_a_reply_that_fails_to_play_is_logged_and_the_next_request_is_handled() -> (
+    None
+):
+    """Design: only the request in flight may be lost."""
+    w = world(["Octavia, turn on the living room", "Octavia, turn off the kitchen"])
+    w.player.fails = 1
+    w.player.expected = 2
+    queue: asyncio.Queue[Utterance] = asyncio.Queue()
+    queue.put_nowait(utterance(1))
+    queue.put_nowait(utterance(2))
+    runner = asyncio.create_task(w.handler.run(queue))
+    try:
+        assert await happened(w.player.done)
+        for _ in range(20):  # let the second request write its log line
+            await asyncio.sleep(0)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+    assert [e.transcript for e in w.log.entries] == [
+        "Octavia, turn on the living room",
+        "Octavia, turn off the kitchen",
+    ]
+    assert [e.outcome for e in w.log.entries] == ["SUCCESS", "ALREADY_OFF"]
