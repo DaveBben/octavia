@@ -293,3 +293,15 @@ def test_a_shared_number_does_not_match_another_unrelated_pair() -> (
 ):  # AC-19 row 4, AC-9
     r = reg([("a2", "Attic 2"), ("k", "Kitchen")], ["a2", "k"])
     assert resolve("garage 2", r) is None
+
+
+# already passing: a number said in words drops out of the comparison too
+def test_a_shared_number_word_does_not_carry_an_unrelated_name() -> None:  # AC-19 row 4
+    r = reg([("l2", "Loft 2"), ("k", "Kitchen")], ["l2", "k"])
+    assert resolve("hall two", r) is None
+
+
+# already passing: with no number said, numbers in names still count in the comparison
+def test_numbers_in_names_still_count_when_none_is_said() -> None:  # AC-19
+    r = reg([("o", "Offices"), ("o3", "Office 3")], ["o", "o3"])
+    assert resolve("office", r) == Area("o", "Offices")
