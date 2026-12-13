@@ -129,6 +129,8 @@ class FakeHA:
         self.ignore: set[str] = set()  # command types it never answers
         self.silent_auth = False  # upgrades the connection, then says nothing
         self.padding = 0  # extra unrelated states in get_states, 400 bytes each
+        # (entity, state) changes made just before the next get_states is answered.
+        self.before_states: list[tuple[str, str]] = []
         self._last_id: dict[ServerConnection, int] = {}
         self.commands: list[dict[str, Any]] = []
         self.port = 0
@@ -198,6 +200,10 @@ class FakeHA:
         if message["type"] in self.ignore:
             return
         error = self._error(ws, message)
+        if message["type"] == "get_states":
+            for entity_id, new in self.before_states:
+                await self._set(entity_id, new)
+            self.before_states = []
         if error is None and message["type"] == "call_service":
             if self.drop_on_call:
                 await ws.close()
@@ -574,6 +580,31 @@ async def test_a_light_that_takes_the_call_but_never_changes_is_unresponsive_aft
         changed=(SOFA, SHELF, CEILING), already=(), unresponsive=(FLOOR_LAMP,)
     )
     assert time.monotonic() - started >= SWITCH_TIMEOUT_S - 0.05
+
+
+@pytest.mark.anyio
+async def test_a_stuck_light_that_flickered_on_before_its_state_was_read_is_unresponsive(
+    fake: FakeHA, connect: Connect
+) -> None:
+    ha = await connect(fake.url)
+    fake.stuck = {SOFA}
+    fake.before_states = [(SOFA, "on"), (SOFA, "off")]
+
+    result = await ha.switch([SOFA], "on")
+
+    assert result == SwitchResult(changed=(), already=(), unresponsive=(SOFA,))
+
+
+@pytest.mark.anyio
+async def test_a_light_that_was_unavailable_before_its_state_was_read_counts_when_it_turns_on(
+    fake: FakeHA, connect: Connect
+) -> None:
+    ha = await connect(fake.url)
+    fake.before_states = [(SOFA, "unavailable"), (SOFA, "off")]
+
+    result = await ha.switch([SOFA], "on")
+
+    assert result == SwitchResult(changed=(SOFA,), already=(), unresponsive=())
 
 
 @pytest.mark.anyio
