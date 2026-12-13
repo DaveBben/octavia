@@ -15,7 +15,7 @@ def test_example_file_loads_with_the_specs_values(
     assert c.ha_url == "ws://homeassistant.local:8123/api/websocket"
     assert c.notify_service == "notify.mobile_app_daves_phone"
     assert c.speaker_area_id == "living_room"
-    assert c.llm_url == "http://llama-swap:8080/v1"
+    assert c.llm_url == "http://ai-server.internal:8080/v1"
     assert c.model == "qwen3-4b"
     assert c.audio_source == "octavia-mic"
     assert c.audio_sink == "octavia-speaker"
