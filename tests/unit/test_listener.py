@@ -323,7 +323,9 @@ class FakeSilero:
 def test_the_default_vad_calls_a_frame_speech_when_silero_scores_it_high(
     monkeypatch: pytest.MonkeyPatch, score: float, *, speech: bool
 ) -> None:
-    monkeypatch.setattr("octavia.listener.load_silero_vad", lambda: FakeSilero(score))
+    monkeypatch.setattr(
+        "octavia.listener.load_silero_vad", lambda **_: FakeSilero(score)
+    )
     vad = default_vad()
 
     assert vad(frame(5)) is speech
@@ -333,7 +335,7 @@ def test_the_default_vad_feeds_silero_16khz_chunks_of_512_samples_as_floats(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     model = FakeSilero(0.5)
-    monkeypatch.setattr("octavia.listener.load_silero_vad", lambda: model)
+    monkeypatch.setattr("octavia.listener.load_silero_vad", lambda **_: model)
     vad = default_vad()
     ramp = np.arange(5 * FRAME_SAMPLES, dtype=np.int16) * 4 - 12000
     for i in range(5):
