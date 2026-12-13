@@ -154,7 +154,7 @@ ignore_missing_imports = true
 #   logger.py      Logging configuration and the JSON formatter. Imports nothing
 #                  first-party.
 #   exceptions.py  The hierarchy rooted at OctaviaError. Types only.
-#   registry.py    Area and Light types; imports nothing first-party.
+#   registry.py    Area, Light and Registry types; imports nothing first-party.
 #   areas.py       Spoken name -> area. Imports registry.
 #   gate.py        The "octavia" word check. Imports nothing first-party.
 #   config.py      Loads octavia.toml. Imports nothing first-party.
@@ -163,10 +163,14 @@ ignore_missing_imports = true
 #   listener.py    Wake word + VAD -> utterances. Imports audio, wake.
 #   stt.py         Utterance audio -> text, over the AI server's websocket.
 #                  Imports exceptions.
+#   ha.py          Home Assistant client: reads the registry, switches lights.
+#                  Imports exceptions, registry.
 #
 # Allowed dependencies, and nothing else:
 #   __main__ -> logger, exceptions
 #   <your module> -> logger, exceptions
+#   listener -> wake -> audio
+#   areas, ha -> registry
 #
 # Adding an import that crosses a boundary means changing a contract here, not
 # routing around one. Each contract's `name` is the rule in plain English, so
@@ -175,7 +179,8 @@ ignore_missing_imports = true
 root_package = "octavia"
 
 [[tool.importlinter.contracts]]
-# __main__ -> logger is the only first-party import in the package today.
+# A module may import from the lines below its own, never from a line above.
+# Modules joined by `|` share a line and may not import each other.
 # exhaustive: a module missing from `layers` fails the contract, so a new
 # module cannot be added without saying where it sits.
 name = "The entry point sits above the library modules"
@@ -184,8 +189,11 @@ containers = ["octavia"]
 exhaustive = true
 layers = [
     "__main__",
+    "listener",
+    "wake",
+    "areas | audio | config | gate | ha | stt",
     "logger",
-    "exceptions",
+    "exceptions | registry",
 ]
 
 [[tool.importlinter.contracts]]
