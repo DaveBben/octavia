@@ -313,7 +313,9 @@ async def test_the_text_is_returned_even_if_the_server_never_finishes_closing(
 ) -> None:
     async def goes_deaf_after_the_answer(ws: ServerConnection) -> None:
         await final_text(ws, "octavia turn on the living room")
-        ws.transport.pause_reading()  # the client's close frame is never read
+        ws.transport.pause_reading()  # the client's close frame is not read...
+        await asyncio.sleep(2.5)  # past the 2 s
+        ws.transport.resume_reading()  # so the server can shut down
 
     server.answer = goes_deaf_after_the_answer
 
