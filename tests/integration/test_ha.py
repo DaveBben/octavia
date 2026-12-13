@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import inspect
 import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -50,6 +51,13 @@ ENTITIES: list[dict[str, Any]] = [
     {"entity_id": "light.porch", "area_id": None, "device_id": None},
     {"entity_id": "light.hall", "area_id": None, "device_id": "dev_hall"},
     {"entity_id": "sensor.living_temp", "area_id": "living_room", "device_id": None},
+    # Switched off in Home Assistant: listed in the registry, with no state.
+    {
+        "entity_id": "light.old_lamp",
+        "area_id": "living_room",
+        "device_id": None,
+        "disabled_by": "user",
+    },
 ]
 
 
@@ -104,6 +112,11 @@ class FakeHA:
         self.bystander: str | None = None  # also switched on by any call
         self.drop_on_call = False
         self.reply_delay = 0.0  # seconds before a service call is answered
+        self.refuse_call = False  # does the call, then answers success: false
+        self.ignore: set[str] = set()  # command types it never answers
+        self.silent_auth = False  # upgrades the connection, then says nothing
+        self.padding = 0  # extra unrelated states in get_states, 400 bytes each
+        self._last_id: dict[ServerConnection, int] = {}
         self.commands: list[dict[str, Any]] = []
         self.port = 0
         self._server: Server | None = None
@@ -150,6 +163,8 @@ class FakeHA:
         await self._set(entity_id, new)
 
     async def _handle(self, ws: ServerConnection) -> None:
+        if self.silent_auth:
+            await asyncio.sleep(30)
         await ws.send(json.dumps({"type": "auth_required"}))
         auth = json.loads(await ws.recv())
         if auth.get("access_token") != TOKEN:
@@ -166,38 +181,55 @@ class FakeHA:
             self._subs.pop(ws, None)
 
     async def _dispatch(self, ws: ServerConnection, message: dict[str, Any]) -> None:
-        kind = message["type"]
-        result: Any = None
-        if kind == "subscribe_events":
-            self._subs[ws][message["id"]] = message["event_type"]
-        elif kind == "unsubscribe_events":
-            self._subs[ws].pop(message["subscription"], None)
-        elif kind == "config/area_registry/list":
-            result = self.areas
-        elif kind == "config/entity_registry/list":
-            result = self.entities
-        elif kind == "config/device_registry/list":
-            result = self.devices
-        elif kind == "get_states":
-            result = [{"entity_id": e, "state": s} for e, s in self.states.items()]
-            result.append({"entity_id": "sensor.living_temp", "state": "21.5"})
-        elif kind == "call_service":
+        if message["type"] in self.ignore:
+            return
+        error = self._error(ws, message)
+        if error is None and message["type"] == "call_service":
             if self.drop_on_call:
                 await ws.close()
                 return
             await self._call(message)
-            if self.reply_delay:  # the service call is slow to finish
+            if self.refuse_call:
+                error = "home_assistant_error"
+            elif self.reply_delay:  # the service call is slow to finish
                 task = asyncio.create_task(self._reply_later(ws, message["id"]))
                 self._tasks.add(task)
                 return
+        reply: dict[str, object] = {"id": message["id"], "type": "result"}
+        if error:
+            reply |= {"success": False, "error": {"code": error, "message": error}}
         else:
-            reply = {"id": message["id"], "type": "result", "success": False}
-            reply["error"] = {"code": "unknown_command", "message": kind}
-            await ws.send(json.dumps(reply))
-            return
-        reply = {"id": message["id"], "type": "result", "success": True}
-        reply["result"] = result
+            reply |= {"success": True, "result": self._result(ws, message)}
         await ws.send(json.dumps(reply))
+
+    def _error(self, ws: ServerConnection, message: dict[str, Any]) -> str | None:
+        if message["id"] <= self._last_id.get(ws, 0):  # as the real one refuses
+            return "id_reuse"
+        self._last_id[ws] = message["id"]
+        known = {"subscribe_events", "unsubscribe_events", "get_states", "call_service"}
+        if message["type"] in known or message["type"].startswith("config/"):
+            return None
+        return "unknown_command"
+
+    def _result(self, ws: ServerConnection, message: dict[str, Any]) -> object:
+        kind = message["type"]
+        if kind == "subscribe_events":
+            self._subs[ws][message["id"]] = message["event_type"]
+        elif kind == "unsubscribe_events":
+            self._subs[ws].pop(message["subscription"], None)
+        elif kind == "get_states":
+            states = [{"entity_id": e, "state": s} for e, s in self.states.items()]
+            states.append({"entity_id": "sensor.living_temp", "state": "21.5"})
+            return states + [
+                {"entity_id": f"sensor.pad_{n}", "state": "x" * 400}
+                for n in range(self.padding)
+            ]
+        lists = {
+            "config/area_registry/list": self.areas,
+            "config/entity_registry/list": self.entities,
+            "config/device_registry/list": self.devices,
+        }
+        return lists.get(kind)
 
     async def _reply_later(self, ws: ServerConnection, message_id: int) -> None:
         await asyncio.sleep(self.reply_delay)
@@ -524,12 +556,115 @@ async def test_lights_that_changed_while_the_service_call_was_still_running_coun
     fake.reply_delay = 1.5  # the call answers long after the 0.6 s
     fake.stuck = {FLOOR_LAMP}
     ha = await connect(fake.url)
+    started = time.monotonic()
 
     result = await ha.switch(LIVING_ROOM, "on")
 
     assert result == SwitchResult(
         changed=[SOFA, SHELF, CEILING], already=[], unresponsive=[FLOOR_LAMP]
     )
+    assert time.monotonic() - started < SWITCH_TIMEOUT_S + 0.5  # not the reply's 1.5 s
+
+
+@pytest.mark.anyio
+async def test_a_call_home_assistant_refuses_after_switching_three_lights_still_reports_them(
+    fake: FakeHA, connect: Connect
+) -> None:
+    fake.refuse_call = True  # one light's integration raised; the others switched
+    fake.stuck = {FLOOR_LAMP}
+    ha = await connect(fake.url)
+
+    result = await ha.switch(LIVING_ROOM, "on")
+
+    assert result == SwitchResult(
+        changed=[SOFA, SHELF, CEILING], already=[], unresponsive=[FLOOR_LAMP]
+    )
+
+
+@pytest.mark.anyio
+async def test_a_house_full_of_states_does_not_break_the_connection(
+    fake: FakeHA, connect: Connect
+) -> None:
+    fake.padding = 4000  # a get_states answer of about 1.6 MB
+    ha = await connect(fake.url)
+
+    result = await ha.switch(LIVING_ROOM, "on")
+
+    assert result == SwitchResult(changed=LIVING_ROOM, already=[], unresponsive=[])
+
+
+@pytest.mark.anyio
+async def test_the_living_room_lights_of_the_registry_all_switch_and_a_disabled_one_is_not_among_them(
+    fake: FakeHA, connect: Connect
+) -> None:
+    ha = await connect(fake.url)
+    in_room = [
+        light.entity_id
+        for light in ha.registry.lights
+        if light.area_id == "living_room"
+    ]
+
+    result = await ha.switch(in_room, "on")
+
+    assert sorted(in_room) == sorted(LIVING_ROOM)
+    assert result.unresponsive == []
+    assert sorted(result.changed) == sorted(LIVING_ROOM)
+
+
+@pytest.mark.anyio
+async def test_losing_the_connection_while_a_light_is_still_pending_raises_unreachable(
+    fake: FakeHA, connect: Connect
+) -> None:
+    fake.stuck = {FLOOR_LAMP}
+    ha = await connect(fake.url, switch_timeout_s=1.5)
+
+    async def stop_soon() -> None:
+        await asyncio.sleep(0.3)
+        await fake.stop()
+
+    task = asyncio.create_task(stop_soon())
+    with pytest.raises(HAUnreachable):
+        await ha.switch(LIVING_ROOM, "on")
+    await task
+
+
+@pytest.mark.anyio
+async def test_a_home_assistant_that_stops_answering_after_connecting_is_given_up_on(
+    fake: FakeHA, connect: Connect
+) -> None:
+    fake.ignore = {"get_states"}
+    ha = await connect(fake.url)
+    started = time.monotonic()
+
+    with pytest.raises(HAUnreachable):
+        await ha.switch(LIVING_ROOM, "on")
+
+    assert time.monotonic() - started < 3.0
+    assert fake.calls() == []
+
+
+@pytest.mark.anyio
+async def test_a_server_that_upgrades_the_connection_then_says_nothing_is_given_up_on(
+    fake: FakeHA, connect: Connect
+) -> None:
+    fake.silent_auth = True
+    started = time.monotonic()
+
+    ha = await connect(fake.url)
+    with pytest.raises(HAUnreachable):
+        await ha.switch(LIVING_ROOM, "on")
+
+    assert 1.9 <= time.monotonic() - started < 2.5
+
+
+@pytest.mark.anyio
+async def test_the_defaults_are_a_three_second_watch_and_a_sixty_second_refresh() -> (
+    None
+):
+    parameters = inspect.signature(HomeAssistant).parameters
+
+    assert parameters["switch_timeout_s"].default == 3.0
+    assert parameters["refresh_interval_s"].default == 60.0
 
 
 @pytest.mark.anyio
@@ -654,4 +789,4 @@ async def test_a_server_that_never_answers_is_given_up_on_after_two_seconds(
     finally:
         server.close()
 
-    assert time.monotonic() - started < 3.0
+    assert 1.9 <= time.monotonic() - started < 2.5
