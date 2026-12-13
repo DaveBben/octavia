@@ -2,4 +2,6 @@
 #     uv run vulture --make-whitelist src tests > vulture_whitelist.py
 # Read the diff before committing it: a genuinely dead symbol whitelisted here
 # is dead code the gate will never mention again.
-entity_id  # Light.entity_id is read by ha.py and rules.py (later parts)
+entity_id  # Light.entity_id is read by rules.py and the handler (later parts)
+unresponsive  # SwitchResult.unresponsive is read by the handler (a later part)
+pytestmark  # pytest reads it from the test module
