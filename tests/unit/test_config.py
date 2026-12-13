@@ -49,3 +49,4 @@ def test_values_come_from_the_file_and_token_from_the_environment(
         log_dir=Path("/var/l"),
         ha_token="s3cret",
     )
+    assert "s3cret" not in repr(c)

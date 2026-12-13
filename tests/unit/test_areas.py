@@ -129,3 +129,13 @@ def test_exact_alias_wins_over_a_same_sounding_name_listed_first() -> (
 ):  # AC-19 row 1
     r = reg([("haul", "haul"), ("hw", "hallway")], ["haul", "hw"], {"hall": "hw"})
     assert resolve("hall", r) == Area("hw", "hallway", ("hall",))
+
+
+def test_spoken_case_is_ignored_against_a_same_sounding_name() -> None:  # AC-19 row 1
+    r = reg([("haul", "haul"), ("hall", "hall")], ["haul", "hall"])
+    assert resolve("Hall", r) == Area("hall", "hall")
+
+
+def test_alias_case_is_ignored_against_a_same_sounding_name() -> None:  # AC-19 row 1
+    r = reg([("haul", "haul"), ("hw", "hallway")], ["haul", "hw"], {"Hall": "hw"})
+    assert resolve("hall", r) == Area("hw", "hallway", ("Hall",))
