@@ -21,13 +21,11 @@ _ONES = re.findall(
 
 
 def _spell(digits: str) -> str:
-    # shortcut: 20 and over are read digit by digit ("21" is "two one"), so a spoken
-    # "twenty one" won't match; no area is numbered that high.
-    return (
-        _ONES[int(digits)]
-        if int(digits) < len(_ONES)
-        else " ".join(_ONES[int(d)] for d in digits)
-    )
+    # shortcut: 20 and over are read digit by digit, so a spoken "twenty one" only loosely
+    # matches "21"; spell the tens out if areas are numbered that high.
+    if len(digits) <= 2 and int(digits) < len(_ONES):
+        return _ONES[int(digits)]
+    return " ".join(_ONES[int(d)] for d in digits)
 
 
 def _sound(text: str) -> str:
