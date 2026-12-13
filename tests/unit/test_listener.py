@@ -202,6 +202,19 @@ async def test_one_wake_word_gives_one_utterance_when_the_detector_keeps_firing(
 
 
 @pytest.mark.anyio
+async def test_a_score_that_dips_for_a_moment_and_rises_again_is_still_one_name(
+    clock: FakeClock,
+) -> None:
+    # Hits to 45, nothing at 46 (where the utterance ends), hits again at 47-48.
+    hits = [*range(39, 46), 47, 48]
+    heard, _ = stream(80, spans(range(20, 40)), hits, clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [list(range(20, 40))]
+
+
+@pytest.mark.anyio
 async def test_a_name_said_while_the_first_request_is_still_being_handled_is_heard(
     clock: FakeClock,
 ) -> None:
