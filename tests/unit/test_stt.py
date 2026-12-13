@@ -33,11 +33,13 @@ LONG_AUDIO_BYTES = b"".join(
 )
 
 
-async def final_text(ws: ServerConnection, text: str) -> None:
+async def final_text(
+    ws: ServerConnection, text: str, completed: str = COMPLETED
+) -> None:
     """What the server sends after a commit: partial results, then the final one."""
     for partial in ("octa", "octavia turn"):
         await ws.send(json.dumps({"type": DELTA, "delta": partial}))
-    await ws.send(json.dumps({"type": COMPLETED, "transcript": text}))
+    await ws.send(json.dumps({"type": completed, "transcript": text}))
 
 
 @dataclass
@@ -48,6 +50,8 @@ class FakeServer:
     frames: list[bytes] = field(default_factory=list)  # the binary messages
     events: list[object] = field(default_factory=list)  # the JSON messages
     order: list[str] = field(default_factory=list)  # "audio", or an event's type
+    first_frame_at: float = 0.0
+    commit_at: float = 0.0
     answer: Callable[[ServerConnection], Awaitable[None]] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -60,6 +64,7 @@ class FakeServer:
         await ws.send(json.dumps({"type": "session.created"}))
         async for message in ws:
             if isinstance(message, bytes):
+                self.first_frame_at = self.first_frame_at or time.monotonic()
                 self.frames.append(message)
                 self.order.append("audio")
                 continue
@@ -70,6 +75,7 @@ class FakeServer:
             if kind == "session.update":
                 await ws.send(json.dumps({"type": "session.updated"}))
             if kind == "input_audio_buffer.commit":
+                self.commit_at = time.monotonic()
                 await self.answer(ws)
 
 
@@ -108,6 +114,15 @@ async def test_a_long_utterance_arrives_complete_and_in_order(
 
 
 @pytest.mark.anyio
+async def test_the_samples_are_sent_at_once_not_at_the_speed_of_speech(
+    server: FakeServer,
+) -> None:
+    await Transcriber(server.url).transcribe(LONG_AUDIO)  # 3 s of speech
+
+    assert server.commit_at - server.first_frame_at < 0.5
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "text", ["octavia turn on the living room", "turn off the kitchen, octavia"]
 )
@@ -120,6 +135,21 @@ async def test_it_returns_the_final_transcript_not_a_partial_one(
     server.answer = answer
 
     assert await Transcriber(server.url).transcribe(AUDIO) == text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("completed", [COMPLETED, "transcription.completed"])
+async def test_any_event_type_ending_in_completed_carries_the_final_text(
+    server: FakeServer, completed: str
+) -> None:
+    async def answer(ws: ServerConnection) -> None:
+        await final_text(ws, "octavia turn off the kitchen", completed)
+
+    server.answer = answer
+
+    assert await Transcriber(server.url).transcribe(AUDIO) == (
+        "octavia turn off the kitchen"
+    )
 
 
 @pytest.mark.anyio
@@ -151,6 +181,14 @@ async def completed_without_text(ws: ServerConnection) -> None:
     await ws.send(json.dumps({"type": COMPLETED}))
 
 
+async def completed_with_null_text(ws: ServerConnection) -> None:
+    await ws.send(json.dumps({"type": COMPLETED, "transcript": None}))
+
+
+async def completed_with_a_number(ws: ServerConnection) -> None:
+    await ws.send(json.dumps({"type": COMPLETED, "transcript": 42}))
+
+
 async def closes_without_an_answer(ws: ServerConnection) -> None:
     await ws.close()
 
@@ -169,6 +207,8 @@ FAILURES = [
     not_json,
     not_an_object,
     completed_without_text,
+    completed_with_null_text,
+    completed_with_a_number,
     closes_without_an_answer,
     crashes,
     only_partial_results,
@@ -177,7 +217,7 @@ FAILURES = [
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("failure", FAILURES, ids=lambda f: f.__name__)
-async def test_a_bad_answer_raises_transcription_error_with_the_cause(
+async def test_a_bad_answer_raises_transcription_error_at_once(
     server: FakeServer, failure: Callable[[ServerConnection], Awaitable[None]]
 ) -> None:
     server.answer = failure
@@ -186,6 +226,8 @@ async def test_a_bad_answer_raises_transcription_error_with_the_cause(
         await Transcriber(server.url).transcribe(AUDIO)
 
     assert isinstance(raised.value, OctaviaError)
+    # Not by running out the 2 s: the answer itself was seen to be wrong.
+    assert not isinstance(raised.value.__cause__, TimeoutError)
 
 
 @pytest.mark.anyio
@@ -243,6 +285,56 @@ async def test_an_answer_after_1_2_seconds_is_within_the_limit(
     server.answer = slowish
 
     assert await Transcriber(server.url).transcribe(AUDIO) == "in time"
+
+
+# already passing: guards that the 2 s is for the whole call, not for each message
+@pytest.mark.anyio
+async def test_partial_results_arriving_all_the_time_do_not_extend_the_2_seconds(
+    server: FakeServer,
+) -> None:
+    async def keeps_talking(ws: ServerConnection) -> None:
+        for _ in range(8):
+            await ws.send(json.dumps({"type": DELTA, "delta": "octa"}))
+            await asyncio.sleep(0.5)
+        await final_text(ws, "after 4 s")
+
+    server.answer = keeps_talking
+    started = time.monotonic()
+
+    with pytest.raises(TranscriptionError):
+        await Transcriber(server.url).transcribe(AUDIO)
+
+    assert 2.0 <= time.monotonic() - started < 3.0
+
+
+@pytest.mark.anyio
+async def test_the_text_is_returned_even_if_the_server_never_finishes_closing(
+    server: FakeServer,
+) -> None:
+    async def goes_deaf_after_the_answer(ws: ServerConnection) -> None:
+        await final_text(ws, "octavia turn on the living room")
+        ws.transport.pause_reading()  # the client's close frame is never read
+
+    server.answer = goes_deaf_after_the_answer
+
+    assert (
+        await Transcriber(server.url).transcribe(AUDIO)
+        == "octavia turn on the living room"
+    )
+
+
+@pytest.mark.anyio
+async def test_the_server_is_reached_directly_even_when_a_proxy_is_configured(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("http_proxy", "https_proxy", "ws_proxy", "wss_proxy", "all_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+
+    assert await Transcriber(server.url).transcribe(AUDIO) == (
+        "octavia turn on the living room"
+    )
 
 
 @pytest.mark.anyio
