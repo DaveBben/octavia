@@ -7,3 +7,7 @@ class OctaviaError(Exception):
 
 class ConfigurationError(OctaviaError):
     """Raised when configuration is invalid."""
+
+
+class TranscriptionError(OctaviaError):
+    """Raised when speech to text fails, or takes longer than it may."""

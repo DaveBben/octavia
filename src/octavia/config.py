@@ -17,6 +17,7 @@ class Config:
     switch_timeout_s: float
     log_dir: Path
     ha_token: str = field(repr=False)
+    stt_url: str = ""
 
 
 def load(path: Path) -> Config:
