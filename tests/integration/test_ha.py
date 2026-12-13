@@ -298,9 +298,7 @@ async def connect() -> AsyncIterator[Connect]:
         }
         ha = HomeAssistant(url, TOKEN, **settings)
         clients.append(ha)
-        # Whether connect() may raise when HA is down is the spec's silence: either way, go on.
-        with contextlib.suppress(HAUnreachableError):
-            await ha.connect()
+        await ha.connect()  # does not raise when Home Assistant is down
         return ha
 
     yield make
