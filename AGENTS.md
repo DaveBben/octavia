@@ -34,6 +34,7 @@ Mutation testing by hand: `./check --scheduled`, then `uv run mutmut results`.
 * A test that passes but takes over 1 second fails (`tests/conftest.py`).
   Hand the code a short timeout, or a clock the test controls.
   `@pytest.mark.slow` is for a test whose wait is the thing tested.
+* `./check --full` compares with main. On a branch that merges into another branch, run `CHECK_BASE=<that branch> ./check --full`.
 * `./check --full` runs each changed test file 20 times under CPU load.
   A failure there is a test that waits on real time or races the code.
 * On macOS, a mutant mutmut reports as "segfault" is usually the system proxy lookup crashing after fork(), not the test.

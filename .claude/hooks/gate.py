@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Claude Code hook that gates turns and pull requests on ./check. Usage: gate.py stop | pr | --self-test
+"""Claude Code hook that gates turns and pull requests on ./check. Usage: gate.py stop | subagent | pr | --self-test
 
   stop  On Stop, when Claude has finished its turn: runs ./check when the work
         tree changed since ./check last passed. A failure blocks the stop once
         and shows Claude the output; when the next stop still fails, it lets
         the turn end and tells the user.
+  subagent  On SubagentStop, when a subagent has finished: the same, in each
+        repository holding a file the subagent edited, wherever it worked. Its
+        own transcript says which files those were. A subagent that edited
+        nothing is let through.
   pr    On PreToolUse: before a command or tool that opens a pull or merge
         request, runs ./check --full in the repository the command runs in (a
         leading `cd X` or `git -C X`), unless the same tree already passed it,
-        and refuses the request when it fails. A pass asks the user first
-        when the branch changes more than DIFF_CAP lines against main, or adds
-        a line that switches a check off. Mutants no test caught are handed to
-        Claude with the result.
+        and refuses the request when it fails. The branch is compared with the
+        branch the request merges into (`--base`, `--target-branch`), or main
+        when it names none. A pass asks the user first when the branch changes
+        more than DIFF_CAP lines against that base, or adds a line that switches
+        a check off. Mutants no test caught are handed to Claude with the result.
 
 A check that fails and then passes on the same tree has a flaky test: the pass
 goes through, and the user is shown the earlier failure.
@@ -20,6 +25,7 @@ Fails open: no git, no executable ./check at the repository root, or unreadable
 input exits 0.
 """
 
+import fcntl
 import hashlib
 import json
 import os
@@ -32,6 +38,8 @@ from pathlib import Path
 
 PR_COMMAND = re.compile(r"\b(gh\s+pr|glab\s+mr|tea\s+(pr|pulls))\s+create\b")
 PR_TOOL = re.compile(r"create_(pull|merge)_request|(pull|merge)_request_create")
+BASE_FLAGS = {"--base", "-B", "--target-branch"}  # gh, tea and glab's long form
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 OK = 0  # exit code that lets the turn or the pull request through
 BLOCK = 2  # exit code that blocks it and shows Claude the message on stderr
 FAILURE_TAIL = 4000  # bytes of a failure's output kept for Claude
@@ -83,6 +91,51 @@ def where(cmd: str, cwd: str) -> str:
     return cwd
 
 
+def target(cmd: str, tool_input: dict[str, object]) -> str:
+    """The branch a pull request asks to merge into; main when it names none."""
+    for key in ("base", "target_branch"):
+        named = tool_input.get(key)
+        if isinstance(named, str) and named:
+            return named
+    w = words(cmd)
+    # -b is glab's short form, and gh's --body.
+    flags = BASE_FLAGS | ({"-b"} if "glab" in w else set())
+    for i, t in enumerate(w):
+        flag, _, value = t.partition("=")
+        if flag in flags and (value or i + 1 < len(w)):
+            return value or w[i + 1]
+    return "main"
+
+
+def edited_roots(transcript: str) -> list[str]:
+    """The repositories holding files a subagent edited, read from its transcript.
+
+    shortcut: an edit made through a shell command is not seen, so a subagent
+    that only ever edits that way is let through; read Bash commands too if
+    that turns out to be common.
+    """
+    roots: list[str] = []
+    for line in read(Path(transcript).expanduser()).splitlines():
+        try:
+            message = json.loads(line).get("message")
+        except ValueError:
+            continue
+        content = message.get("content") if isinstance(message, dict) else None
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict) or block.get("name") not in EDIT_TOOLS:
+                continue
+            given = block.get("input")
+            path = (given if isinstance(given, dict) else {}).get("file_path")
+            if not path:
+                continue
+            # The nearest directory still there: the file may have been moved since.
+            there = next(d for d in Path(str(path)).parents if d.is_dir())
+            top = git(str(there), "rev-parse", "--show-toplevel")
+            if top and top.decode().strip() not in roots:
+                roots.append(top.decode().strip())
+    return roots
+
+
 def tree_state(root: str) -> str:
     names = [
         n.decode()
@@ -109,25 +162,41 @@ def read(path: Path) -> str:
         return ""
 
 
-def check(root: str, args: list[str], stamp: str) -> tuple[str | None, str | None, str]:
+def check(
+    root: str, args: list[str], stamp: str, base: str = ""
+) -> tuple[str | None, str | None, str]:
     """Runs ./check with args unless this tree already passed.
 
     Returns (the output of a failure or None, a flake message or None, the
-    output of a pass that ran just now).
+    output of a pass that ran just now). base is the branch ./check --full
+    compares with; a pass against one base says nothing about another.
 
-    shortcut: the stamp files are read-then-written with no lock, so two hooks
-    running at once, or a tree edited mid-run, can stamp a tree as passed that
-    was never checked. Assumes one checker at a time; add a lock if the gate is
-    ever driven by concurrent agents.
+    One run at a time in a work tree: two subagents that stop together would
+    otherwise run ./check over each other. The second waits, then finds the
+    stamp. shortcut: a tree edited while ./check runs is stamped as passed in
+    the state it had at the start; assumes nobody edits during a stop.
     """
     git_path = git(root, "rev-parse", "--git-path", stamp) or b""
     path = Path(root) / git_path.decode().strip()
+    with path.with_name("guardrails-lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _check(root, args, path, base)
+
+
+def _check(
+    root: str, args: list[str], path: Path, base: str
+) -> tuple[str | None, str | None, str]:
     failed = path.with_name(path.name + "-failed")
-    key = tree_state(root)
+    key = tree_state(root) + base
     if read(path) == key:
         return None, None, ""
     r = subprocess.run(
-        ["./check", *args], cwd=root, capture_output=True, text=True, check=False
+        ["./check", *args],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=os.environ | ({"CHECK_BASE": base} if base else {}),
     )
     if r.returncode == 0:
         path.write_text(key)
@@ -155,10 +224,10 @@ def passed(flake: str | None) -> tuple[int, str, str]:
     return OK, json.dumps({"systemMessage": flake}) if flake else "", ""
 
 
-def base_of(root: str) -> str | None:
-    """The commit the branch left main at, or None with no main."""
-    base = git(root, "merge-base", "HEAD", "main") or git(
-        root, "merge-base", "HEAD", "origin/main"
+def base_of(root: str, branch: str) -> str | None:
+    """The commit HEAD left branch at, or None when there is no such branch."""
+    base = git(root, "merge-base", "HEAD", branch) or git(
+        root, "merge-base", "HEAD", f"origin/{branch}"
     )
     return base.decode().strip() if base else None
 
@@ -180,9 +249,9 @@ def survivors(out: str) -> str | None:
     )
 
 
-def suppressions(root: str) -> list[str]:
-    """Lines the branch adds that switch a check off, as `path: line`."""
-    base = base_of(root)
+def suppressions(root: str, branch: str) -> list[str]:
+    """Lines HEAD adds to branch that switch a check off, as `path: line`."""
+    base = base_of(root, branch)
     if not base:
         return []
     diff = (git(root, "diff", "--unified=0", base, "HEAD") or b"").decode(
@@ -202,9 +271,9 @@ def suppressions(root: str) -> list[str]:
     return found
 
 
-def changed_lines(root: str) -> int:
-    """Lines the branch adds and removes against main, uv.lock left out; 0 with no main."""
-    base = base_of(root)
+def changed_lines(root: str, branch: str) -> int:
+    """Lines HEAD adds and removes against branch, uv.lock left out; 0 with no such branch."""
+    base = base_of(root, branch)
     if not base:
         return 0
     rows = (git(root, "diff", "--numstat", base, "HEAD") or b"").decode()
@@ -216,17 +285,17 @@ def changed_lines(root: str) -> int:
     return n
 
 
-def reasons_to_ask(root: str) -> list[str]:
+def reasons_to_ask(root: str, branch: str) -> list[str]:
     """Why the user should see this pull request before it opens; empty when none."""
     reasons = []
-    n = changed_lines(root)
+    n = changed_lines(root, branch)
     if n > DIFF_CAP:
         reasons.append(
-            f"This branch changes {n} lines against main, over the {DIFF_CAP}-line "
+            f"This branch changes {n} lines against {branch}, over the {DIFF_CAP}-line "
             "cap for one pull request. Approve only when it cannot be split into "
             "slices that each ship alone."
         )
-    off = suppressions(root)
+    off = suppressions(root, branch)
     if off:
         reasons.append(
             f"This branch adds {len(off)} lines that switch a check off. Approve "
@@ -235,10 +304,12 @@ def reasons_to_ask(root: str) -> list[str]:
     return reasons
 
 
-def opened(root: str, flake: str | None, note: str | None) -> tuple[int, str, str]:
-    """The result of a pull request whose ./check --full passed."""
+def opened(
+    root: str, branch: str, flake: str | None, note: str | None
+) -> tuple[int, str, str]:
+    """The result of a pull request into branch whose ./check --full passed."""
     spec: dict[str, object] = {}
-    reasons = reasons_to_ask(root)
+    reasons = reasons_to_ask(root, branch)
     if reasons:
         spec["permissionDecision"] = "ask"
         spec["permissionDecisionReason"] = " ".join(reasons)
@@ -254,45 +325,58 @@ def opened(root: str, flake: str | None, note: str | None) -> tuple[int, str, st
     return OK, json.dumps(out), ""
 
 
+def checked(root: str) -> bool:
+    """Whether root is a repository root with an executable ./check."""
+    return os.access(Path(root) / "check", os.X_OK)
+
+
+def stopped(root: str, again: object) -> tuple[int, str, str]:
+    """The result of a turn, or a subagent, that ends with root as it stands."""
+    out, flake, _ = check(root, [], "guardrails-check")
+    if out is None:
+        return passed(flake)
+    if again:
+        return (
+            OK,
+            json.dumps(
+                {"systemMessage": "./check still fails; the turn ended anyway."}
+            ),
+            "",
+        )
+    return (
+        BLOCK,
+        "",
+        "./check failed. Fix the cause; never silence a check to pass it.\n" + out,
+    )
+
+
 def gate(mode: str, inp: dict[str, object]) -> tuple[int, str, str]:
     """Returns (exit code, stdout, stderr) for one hook call."""
+    again = inp.get("stop_hook_active")
+    if mode == "subagent":
+        roots = edited_roots(str(inp.get("agent_transcript_path") or ""))
+        results = [stopped(root, again) for root in roots if checked(root)]
+        # The first repository that fails, else the first with something to say.
+        results.sort(key=lambda r: (r[0] != BLOCK, not r[1]))
+        return results[0] if results else (OK, "", "")
     cwd = str(inp.get("cwd") or Path.cwd())
     tool = str(inp.get("tool_name", ""))
-    tool_input = inp.get("tool_input")
-    command = str(
-        (tool_input if isinstance(tool_input, dict) else {}).get("command", "")
-    )
+    given = inp.get("tool_input")
+    tool_input: dict[str, object] = given if isinstance(given, dict) else {}
+    command = str(tool_input.get("command", ""))
     if mode == "pr":
         cwd = where(command, cwd)
     top = git(cwd, "rev-parse", "--show-toplevel")
     is_pr = (tool == "Bash" and PR_COMMAND.search(command)) or PR_TOOL.search(tool)
-    if (
-        not top
-        or not os.access(Path(top.decode().strip()) / "check", os.X_OK)
-        or (mode == "pr" and not is_pr)
-    ):
+    if not top or not checked(top.decode().strip()) or (mode == "pr" and not is_pr):
         return OK, "", ""
     root = top.decode().strip()
     if mode == "stop":
-        out, flake, _ = check(root, [], "guardrails-check")
-        if out is None:
-            return passed(flake)
-        if inp.get("stop_hook_active"):
-            return (
-                OK,
-                json.dumps(
-                    {"systemMessage": "./check still fails; the turn ended anyway."}
-                ),
-                "",
-            )
-        return (
-            BLOCK,
-            "",
-            "./check failed. Fix the cause; never silence a check to pass it.\n" + out,
-        )
-    out, flake, said = check(root, ["--full"], "guardrails-full")
+        return stopped(root, again)
+    branch = target(command, tool_input)
+    out, flake, said = check(root, ["--full"], "guardrails-full", branch)
     if out is None:
-        return opened(root, flake, survivors(said))
+        return opened(root, branch, flake, survivors(said))
     return (
         BLOCK,
         "",
@@ -337,6 +421,8 @@ def self_test() -> None:
         _scenarios(parent)
         _cap_scenario(parent)
         _ask_scenarios(parent)
+        _base_scenario(parent)
+        _subagent_scenarios(parent)
     print("self-test passed")
 
 
@@ -364,6 +450,75 @@ def _cap_scenario(parent: str) -> None:
     assert '"ask"' in out, "a branch over the cap asks"
     git_t("checkout", "-q", "main")
     assert pr()[1] == "", "a branch under the cap does not ask"
+
+
+def _base_scenario(parent: str) -> None:
+    # A small branch off a big feature branch: big against main, small against its base.
+    assert target("gh pr create --base feature/x -b body", {}) == "feature/x", "gh"
+    assert target("gh pr create -B rel --title t", {}) == "rel", "gh's short form"
+    assert target("gh pr create --base=rel", {}) == "rel", "with an equals sign"
+    assert target("glab mr create -b rel", {}) == "rel", "glab's short form"
+    assert target("gh pr create -b body", {}) == "main", "gh's -b is the body"
+    assert target("", {"base": "rel"}) == "rel", "a tool's base"
+    assert target("", {"target_branch": "rel"}) == "rel", "a tool's target branch"
+    t = _repo(parent, 'echo "base=${CHECK_BASE:-none}"\n')
+
+    def git_t(*a: str) -> None:
+        _run(t, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+
+    def pr(command: str) -> str:
+        return gate(
+            "pr", {"cwd": t, "tool_name": "Bash", "tool_input": {"command": command}}
+        )[1]
+
+    git_t("checkout", "-q", "-b", "main")
+    git_t("add", "check")
+    git_t("commit", "-q", "-m", "x")
+    git_t("checkout", "-q", "-b", "feature")
+    _write(f"{t}/big.txt", "x\n" * (DIFF_CAP + 1))
+    git_t("add", "big.txt")
+    git_t("commit", "-q", "-m", "big")
+    git_t("checkout", "-q", "-b", "part")
+    _write(f"{t}/small.txt", "x\n")
+    git_t("add", "small.txt")
+    git_t("commit", "-q", "-m", "small")
+    assert pr("gh pr create --base feature") == "", "small against its own base"
+    assert '"ask"' in pr("gh pr create"), "the same tree, against main, is over the cap"
+    assert check(t, ["--full"], "guardrails-probe", "feature")[2] == "base=feature\n", (
+        "./check is told the base"
+    )
+
+
+def _subagent_scenarios(parent: str) -> None:
+    # A subagent is gated on the repositories it edited, wherever the session is.
+    t = _repo(parent, "echo broken; exit 1\n")
+    fine = _repo(parent, "exit 0\n")
+
+    def transcript(name: str, *paths: str) -> str:
+        path = f"{parent}/{name}.jsonl"
+        blocks = [
+            {"type": "tool_use", "name": "Edit", "input": {"file_path": p}}
+            for p in paths
+        ]
+        blocks.append({"type": "tool_use", "name": "Read", "input": {"file_path": t}})
+        _write(path, json.dumps({"message": {"content": blocks}}) + "\nnot json\n")
+        return path
+
+    def stop(path: str, *, again: bool = False) -> tuple[int, str, str]:
+        return gate(
+            "subagent",
+            {"cwd": fine, "agent_transcript_path": path, "stop_hook_active": again},
+        )
+
+    assert stop(transcript("read-only")) == (OK, "", ""), "edited nothing: let through"
+    assert stop(f"{parent}/missing.jsonl") == (OK, "", ""), "no transcript: fails open"
+    code, _, err = stop(transcript("edits", f"{fine}/a.py", f"{t}/src/a.py"))
+    assert code == BLOCK, "a failing repository blocks, though another one passes"
+    assert "broken" in err, "and the subagent is shown the output"
+    assert stop(transcript("edits"), again=True)[0] == OK, (
+        "the second stop goes through"
+    )
+    assert stop(transcript("fine", f"{fine}/a.py"))[0] == OK, "a passing repository"
 
 
 def _ask_scenarios(parent: str) -> None:

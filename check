@@ -8,7 +8,8 @@
 #                   and mutmut over the modules changed since main. Reports
 #                   known vulnerabilities and surviving mutants, and fails on
 #                   neither. Fails when mutmut cannot run, or a test fails
-#                   under load.
+#                   under load. For a branch that merges into a branch other
+#                   than main, name that one: CHECK_BASE=feature/x ./check --full
 #   ./check --scheduled  for CI's schedule, outside both gates: mutmut over all
 #                   of src/. Prints surviving mutants and fails only when mutmut
 #                   cannot run.
@@ -51,7 +52,7 @@ mutmut_report() {
 tests_under_load() {
   files=$(git diff --name-only --diff-filter=d "$1" -- tests | grep -E '(^|/)test_[^/]*\.py$' || true)
   if [ -z "$files" ]; then
-    echo "tests under load: no test file changed since main; skipped"
+    echo "tests under load: no test file changed since $base_ref; skipped"
     return
   fi
   pids=()
@@ -116,7 +117,11 @@ if [ "$mode" = --full ]; then
 allowed: uv lock --upgrade-package <name>. A package another one pins, such as
 mcp under semgrep, waits for that package's next release: uv tree --invert --package <name>"
 
-  base=$(git merge-base HEAD main 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null || true)
+  # The branch this one merges into. The pull request gate sets it from the
+  # request; "changed since main" on a branch off a feature branch would take
+  # in the whole feature.
+  base_ref=${CHECK_BASE:-main}
+  base=$(git merge-base HEAD "$base_ref" 2>/dev/null || git merge-base HEAD "origin/$base_ref" 2>/dev/null || true)
   command -v gitleaks >/dev/null ||
     fail "gitleaks is not on the PATH, so the branch's commits were not scanned for secrets. Install it: brew install gitleaks"
   # With a base, scan just this branch's commits; without one (a shallow clone
@@ -128,15 +133,15 @@ mcp under semgrep, waits for that package's next release: uv tree --invert --pac
     gitleaks git --redact --no-banner .
   fi
 
-  # mutmut has no diff option, so each module changed since main is mutated
-  # whole. A shallow clone with no main to diff against skips both steps.
+  # mutmut has no diff option, so each module changed since the base is mutated
+  # whole. A shallow clone with no base to diff against skips both steps.
   if [ -z "$base" ]; then
-    echo "tests under load, mutmut: no main branch to diff against; skipped"
+    echo "tests under load, mutmut: no $base_ref branch to diff against; skipped"
   else
     tests_under_load "$base"
     globs=$(git diff --name-only --diff-filter=d "$base" -- 'src/*.py' | sed 's|^src/||; s|\.py$|.*|; s|/|.|g')
     if [ -z "$globs" ]; then
-      echo "mutmut: no source changed since main; skipped"
+      echo "mutmut: no source changed since $base_ref; skipped"
     else
       # set -f: the globs are mutmut's to match, not the shell's.
       set -f

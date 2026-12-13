@@ -31,6 +31,8 @@ uv run octavia
 They also run on their own:
 
 * **Claude Code turn end:** `.claude/hooks/gate.py` runs `./check` when the tree changed.
-* **Before a pull request opens:** `.claude/hooks/gate.py` runs `./check --full`.
+* **When a subagent finishes:** the same, in each repository holding a file the subagent edited, so a subagent working in its own worktree is checked there.
+* **Before a pull request opens:** `.claude/hooks/gate.py` runs `./check --full`, comparing with the branch the request merges into.
+  By hand, for a branch that merges into a branch other than main: `CHECK_BASE=feature/x ./check --full`.
 * **On commit and push:** pre-commit runs the fast checks, typos, and gitleaks on commit, and mypy, semgrep, and the tests on push.
 * **In CI:** `.github/workflows/ci.yml` runs the lint and test jobs on each pull request into `feature/v1.0.0` and each push to main.
