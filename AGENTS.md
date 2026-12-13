@@ -29,6 +29,14 @@ Mutation testing by hand: `./check --scheduled`, then `uv run mutmut results`.
 * Tests run in random order (pytest-randomly).
   Rerun a failure in the same order with `uv run pytest --randomly-seed=last`.
 * `mutants/` is mutmut's copy of the tree: edit `src/`, never `mutants/`.
+  It holds only `src/` and `tests/`, so a test that reads another file fails there and `./check --full` fails with it.
+  Name that file in `also_copy` under `[tool.mutmut]`.
+* A test that passes but takes over 1 second fails (`tests/conftest.py`).
+  Hand the code a short timeout, or a clock the test controls.
+  `@pytest.mark.slow` is for a test whose wait is the thing tested.
+* `./check --full` compares with main. On a branch that merges into another branch, run `CHECK_BASE=<that branch> ./check --full`.
+* `./check --full` runs each changed test file 20 times under CPU load.
+  A failure there is a test that waits on real time or races the code.
 * On macOS, a mutant mutmut reports as "segfault" is usually the system proxy lookup crashing after fork(), not the test.
   httpx, requests and urllib make that lookup; set `no_proxy` in the tests (an autouse `monkeypatch.setenv("no_proxy", "*")`) and it is skipped.
 

@@ -12,8 +12,8 @@ def reg(
         i: tuple(a for a, t in (aliases or {}).items() if t == i) for i, _ in areas
     }
     return Registry(
-        areas=[Area(i, n, by_id[i]) for i, n in areas],
-        lights=[Light(f"light.{i}_lamp", i) for i in lit],
+        areas=tuple(Area(i, n, by_id[i]) for i, n in areas),
+        lights=tuple(Light(f"light.{i}_lamp", i) for i in lit),
     )
 
 
@@ -96,8 +96,8 @@ def test_nearest_sounding_area_with_no_lights_gives_none() -> None:  # AC-9 + AC
 # already passing: guards the stub-equal None; mutated in the code step
 def test_lights_of_other_areas_do_not_make_an_area_switchable() -> None:  # AC-9 row 2
     r = Registry(
-        areas=[Area("bath", "bathroom"), Area("lr", "living room")],
-        lights=[Light("light.hall", None), Light("light.lr1", "lr")],
+        areas=(Area("bath", "bathroom"), Area("lr", "living room")),
+        lights=(Light("light.hall", None), Light("light.lr1", "lr")),
     )
     assert resolve("bathroom", r) is None
 

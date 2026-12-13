@@ -20,19 +20,29 @@ _COMMIT = {"type": "input_audio_buffer.commit"}
 
 
 class Transcriber:
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, *, timeout_s: float = TIMEOUT_S) -> None:
         self._url = url
+        self._timeout_s = timeout_s
 
     async def transcribe(self, audio: npt.NDArray[np.int16]) -> str:
         """The words in 16 kHz mono int16 audio.
 
         Raises TranscriptionError when the server fails, answers badly, or takes
-        over TIMEOUT_S from connecting to the final text.
+        over `timeout_s` from connecting to the final text.
         """
         try:
-            async with asyncio.timeout(TIMEOUT_S):
+            async with asyncio.timeout(self._timeout_s):
                 return await self._exchange(audio.astype("<i2").tobytes())
-        except Exception as error:
+        # The network and the time limit, the websocket, text that is not JSON,
+        # and JSON of the wrong shape. _exchange's own errors pass through.
+        except (
+            OSError,
+            websockets.WebSocketException,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+        ) as error:
             raise TranscriptionError(
                 "speech to text failed or ran out of time"
             ) from error

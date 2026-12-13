@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -16,5 +16,5 @@ class Light:
 
 @dataclass(frozen=True)
 class Registry:
-    areas: list[Area] = field(default_factory=list)
-    lights: list[Light] = field(default_factory=list)
+    areas: tuple[Area, ...] = ()
+    lights: tuple[Light, ...] = ()

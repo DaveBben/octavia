@@ -21,7 +21,6 @@ class TestExceptionHierarchy:
         assert issubclass(OctaviaError, Exception)
 
 
-@pytest.mark.property
 @given(message=st.text())
 def test_error_carries_message_for_any_input(message: str) -> None:
     """A raised error round-trips its message and keeps the base type.

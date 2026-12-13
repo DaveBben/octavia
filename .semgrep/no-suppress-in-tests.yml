@@ -1,0 +1,31 @@
+rules:
+  - id: no-suppress-in-tests
+    languages: [python]
+    severity: ERROR
+    paths:
+      include:
+        - "tests/**"
+    patterns:
+      - pattern-either:
+          - pattern: contextlib.suppress(...)
+          - pattern: suppress(...)
+      - pattern-either:
+          - pattern-inside: |
+              @pytest.fixture
+              def $F(...):
+                  ...
+          - pattern-inside: |
+              @pytest.fixture(...)
+              def $F(...):
+                  ...
+          - patterns:
+              - pattern-inside: |
+                  def $T(...):
+                      ...
+              - metavariable-regex:
+                  metavariable: $T
+                  regex: ^test_
+    message: >-
+      A test or fixture that suppresses an error passes whether or not the
+      error is raised. Assert it with pytest.raises, or let it fail. A helper
+      class, such as a fake server's stop(), may still suppress.

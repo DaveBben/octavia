@@ -11,3 +11,7 @@ class ConfigurationError(OctaviaError):
 
 class TranscriptionError(OctaviaError):
     """Raised when speech to text fails, or takes longer than it may."""
+
+
+class HAUnreachableError(OctaviaError):
+    """Raised when Home Assistant is down, restarting, or does not answer."""

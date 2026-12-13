@@ -1,0 +1,18 @@
+rules:
+  - id: no-wall-clock-upper-bound
+    languages: [python]
+    severity: ERROR
+    paths:
+      include:
+        - "tests/**"
+    pattern-either:
+      - pattern: assert $A <= time.$CLOCK() - $S < $B
+      - pattern: assert $A < time.$CLOCK() - $S < $B
+      - pattern: assert $A <= time.$CLOCK() - $S <= $B
+      - pattern: assert time.$CLOCK() - $S < $B
+      - pattern: assert time.$CLOCK() - $S <= $B
+    message: >-
+      Do not assert an upper bound on real elapsed time: it fails on a busy
+      machine and says nothing about the code. Pass the code a short timeout or
+      a clock the test controls, and assert what happened. A lower bound, such
+      as `assert time.monotonic() - started >= 0.2`, stays allowed.
