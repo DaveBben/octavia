@@ -38,7 +38,10 @@ class Transcriber:
             ) from error
 
     async def _exchange(self, pcm: bytes) -> str:
-        async with websockets.connect(self._url) as ws:
+        # No proxy: room audio goes to the AI server directly, never via one. A
+        # short close_timeout: the text is in hand, the 2 s must not wait on a
+        # server that does not answer the close.
+        async with websockets.connect(self._url, proxy=None, close_timeout=0.1) as ws:
             await ws.send(json.dumps(_SESSION))
             # All at once, not paced: the server takes it faster than real time.
             for start in range(0, len(pcm), _FRAME_BYTES):
@@ -49,5 +52,8 @@ class Transcriber:
                 if event["type"] == "error":
                     raise TranscriptionError(f"the server reported an error: {event}")
                 if event["type"].endswith(".completed"):
-                    return str(event["transcript"])
+                    text = event["transcript"]
+                    if not isinstance(text, str):
+                        raise TranscriptionError(f"no text in the final event: {event}")
+                    return text
         raise TranscriptionError("the server closed before the final text")
