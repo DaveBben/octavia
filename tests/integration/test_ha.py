@@ -255,7 +255,7 @@ async def connect() -> AsyncIterator[Connect]:
         await ha.aclose()
 
 
-async def eventually(check: Callable[[], bool], within: float = 3.0) -> None:
+async def assert_eventually(check: Callable[[], bool], within: float = 3.0) -> None:
     deadline = time.monotonic() + within
     while not check():
         assert time.monotonic() < deadline, f"not true after {within} s"
@@ -331,7 +331,7 @@ async def test_each_registry_event_makes_the_client_read_the_registry_again(
     change(fake)
     await fake.emit(event)
 
-    await eventually(lambda: expected in ha.registry.lights)
+    await assert_eventually(lambda: expected in ha.registry.lights)
 
 
 @pytest.mark.anyio
@@ -343,15 +343,15 @@ async def test_an_office_added_then_renamed_to_study_follows_in_the_registry(
     add_office(fake)
     await fake.emit("area_registry_updated")
     await fake.emit("entity_registry_updated")
-    await eventually(lambda: Area("office", "Office") in ha.registry.areas)
-    assert {l.entity_id for l in ha.registry.lights if l.area_id == "office"} == {  # noqa: E741
-        "light.office_desk",
-        "light.office_window",
+    await assert_eventually(lambda: Area("office", "Office") in ha.registry.areas)
+    in_office = {
+        light.entity_id for light in ha.registry.lights if light.area_id == "office"
     }
+    assert in_office == {"light.office_desk", "light.office_window"}
 
     fake.areas[-1]["name"] = "Study"
     await fake.emit("area_registry_updated")
-    await eventually(lambda: Area("office", "Study") in ha.registry.areas)
+    await assert_eventually(lambda: Area("office", "Study") in ha.registry.areas)
 
     assert Area("office", "Office") not in ha.registry.areas
     assert len([a for a in ha.registry.areas if a.area_id == "office"]) == 1
@@ -365,7 +365,7 @@ async def test_the_registry_is_read_again_on_its_own_when_no_event_comes(
 
     add_office(fake)  # no event is sent
 
-    await eventually(lambda: Area("office", "Office") in ha.registry.areas)
+    await assert_eventually(lambda: Area("office", "Office") in ha.registry.areas)
 
 
 # --- AC-10: lights that don't respond ---------------------------------------
