@@ -33,6 +33,7 @@ Last real case: unknown. The owner can supply a recent misheard or dropped comma
 - Calls, intercom or broadcasting between rooms.
 - Telling household members apart by voice, or per-person permissions.
 - Controlling devices other than lights (locks, thermostats, media).
+- Brightness, colour or saved scenes (mood lighting). Lights are only switched on or off.
 - Up-to-the-minute knowledge such as news, sports scores or prices. General knowledge is whatever an offline model already knows.
 - Replacing Home Assistant or changing how it is set up.
 - Rooms beyond the first, in phase 1.
@@ -97,8 +98,8 @@ The owner runs, monitors and repairs Octavia and pays for its hardware and elect
 ## Stories
 
 - Spike: fastest function-calling model under 8 GB VRAM (https://github.com/DaveBben/octavia/issues/1) — blocks the stories below except the last
-- S-1 Turn a named light on or off by voice (https://github.com/DaveBben/octavia/issues/2) — covers R-1, R-2, R-6, R-7, R-8, R-9, R-11
-- S-2 Turn all lights in an area on or off (https://github.com/DaveBben/octavia/issues/3) — covers R-3, R-6, R-7, R-8, R-9, R-11
+- S-2 Turn all lights in an area on or off (https://github.com/DaveBben/octavia/issues/3) — covers R-1, R-3, R-6, R-7, R-8, R-9, R-11; first story, carries the groundwork
+- S-1 Turn a named light on or off by voice (https://github.com/DaveBben/octavia/issues/2) — covers R-2, R-6, R-7, R-8, R-9, R-11
 - S-3 Ask for the weather (https://github.com/DaveBben/octavia/issues/4) — covers R-5, R-6, R-7, R-8
 - S-4 Ask a general-knowledge question (https://github.com/DaveBben/octavia/issues/5) — covers R-4, R-6, R-7, R-8
 - S-5 Add Octavia to another room (https://github.com/DaveBben/octavia/issues/6) — covers R-10, phase 2
