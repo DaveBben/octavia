@@ -184,7 +184,8 @@ async def test_a_request_after_the_name_is_cut_at_15_seconds_too(
     assert joined is not None
     ids = numbers(joined.audio)
     assert ids[:4] == [10, 11, 12, 43]
-    assert ids[-1] in (43 + 187, 43 + 188)
+    # Cut 15 s after the name at 12, not 15 s after the request began at 43.
+    assert ids[-1] in (12 + 187, 12 + 188)
 
 
 @pytest.mark.anyio
@@ -244,6 +245,47 @@ async def test_a_score_that_dips_for_a_moment_and_rises_again_is_still_one_name(
     found = await collect(heard)
 
     assert [numbers(u.audio) for u in found] == [list(range(20, 40))]
+
+
+@pytest.mark.anyio
+async def test_a_hit_6_frames_after_the_last_one_is_still_the_same_name(
+    clock: FakeClock,
+) -> None:
+    # Hits to 45, then 6 quiet frames (46-51), then a hit at 52.
+    hits = [*range(39, 46), 52]
+    heard, _ = stream(80, spans(range(20, 40)), hits, clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [list(range(20, 40))]
+
+
+@pytest.mark.anyio
+async def test_a_hit_7_frames_after_the_last_one_is_a_new_name(
+    clock: FakeClock,
+) -> None:
+    # Hits to 45, then 7 quiet frames (46-52), then a hit at 53 with speech.
+    hits = [*range(39, 46), 53]
+    speech = spans(range(20, 40), range(53, 61))
+    heard, _ = stream(90, speech, hits, clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [
+        list(range(20, 40)),
+        list(range(53, 61)),
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_name_in_the_first_second_after_starting_is_heard(
+    clock: FakeClock,
+) -> None:
+    heard, _ = stream(40, spans(range(11)), [3], clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [list(range(11))]
 
 
 @pytest.mark.anyio
