@@ -4,6 +4,7 @@ speaker_area_id = "living_room"
 # If ai-server.internal doesn't resolve, http://192.168.1.16:8080/v1 works. Any API key string is accepted.
 llm_url = "http://ai-server.internal:8080/v1"
 model = "qwen3-4b"
+stt_url = "ws://ai-server.internal:8090/v1/audio/transcriptions/realtime"
 audio_source = "octavia-mic"
 audio_sink = "octavia-speaker"
 wake_threshold = 0.5
