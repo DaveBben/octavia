@@ -1,3 +1,5 @@
+import re
+
+
 def addressed(transcript: str) -> bool:
-    del transcript  # stub
-    return False
+    return re.search(r"\boctavia\b", transcript, re.IGNORECASE) is not None

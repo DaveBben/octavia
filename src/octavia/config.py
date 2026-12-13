@@ -1,3 +1,5 @@
+import os
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,4 +20,7 @@ class Config:
 
 
 def load(path: Path) -> Config:
-    raise NotImplementedError
+    """Read octavia.toml; the Home Assistant token comes from OCTAVIA_HA_TOKEN."""
+    values = tomllib.loads(path.read_text())
+    values["log_dir"] = Path(values["log_dir"])
+    return Config(**values, ha_token=os.environ["OCTAVIA_HA_TOKEN"])

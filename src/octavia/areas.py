@@ -1,6 +1,36 @@
+import jellyfish
+from rapidfuzz import fuzz
+
 from octavia.registry import Area, Registry
+
+# Between the weakest spec case that must match ("kitchen" -> "kitchen island", 50)
+# and the strongest that must not ("attic" -> "kitchen", 33).
+THRESHOLD = 45.0
+
+
+def _sound(text: str) -> str:
+    return " ".join(jellyfish.metaphone(word) for word in text.split())
 
 
 def resolve(spoken: str, registry: Registry) -> Area | None:
-    del spoken, registry  # stub
-    return None
+    """The area meant by `spoken`: exact name or alias, else the nearest-sounding.
+
+    None when nothing sounds close or the area has no lights, so an area that
+    cannot be switched is never returned.
+    """
+    heard = spoken.lower().strip()
+    names = [(n.lower(), a) for a in registry.areas for n in (a.name, *a.aliases)]
+    area = next((a for n, a in names if n == heard), None)
+    if area is None:
+        best = 0.0
+        for n, a in names:
+            score = fuzz.ratio(_sound(heard), _sound(n))
+            if score > best:
+                best, area = score, a
+        if best < THRESHOLD:
+            return None
+    if area is None or not any(
+        light.area_id == area.area_id for light in registry.lights
+    ):
+        return None
+    return area
