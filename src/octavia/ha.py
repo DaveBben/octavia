@@ -162,7 +162,7 @@ class HomeAssistant:
                 async with asyncio.timeout(self._switch_timeout_s):
                     # Refused: some lights may still have switched, so keep watching.
                     with contextlib.suppress(_RefusedError):
-                        # No time limit of its own: the watch's 3 s bounds it, and
+                        # No time limit of its own: switch_timeout_s bounds it, and
                         # Home Assistant answers only once the lights have tried.
                         await self._command(call, timeout_s=None)
                     while pending:
@@ -243,12 +243,20 @@ class HomeAssistant:
             await self._read_registry()
 
     async def _read_registry(self) -> None:
-        areas, entities, devices = await asyncio.gather(
+        areas, entities, devices, states = await asyncio.gather(
             self._command({"type": "config/area_registry/list"}),
             self._command({"type": "config/entity_registry/list"}),
             self._command({"type": "config/device_registry/list"}),
+            self._command({"type": "get_states"}),
         )
         device_area = {d["id"]: d["area_id"] for d in devices}
+        # Lights defined in YAML have no registry entry: they are in no area.
+        registered = {e["entity_id"] for e in entities}
+        yaml_lights = [
+            Light(s["entity_id"], None)
+            for s in states
+            if s["entity_id"].startswith("light.") and s["entity_id"] not in registered
+        ]
         self._registry = Registry(
             areas=[
                 Area(a["area_id"], a["name"], tuple(a.get("aliases", ())))
@@ -261,7 +269,8 @@ class HomeAssistant:
                 )
                 for e in entities
                 if e["entity_id"].startswith("light.") and not e.get("disabled_by")
-            ],
+            ]
+            + yaml_lights,
         )
 
     # ruff: disable[ANN401]  (the JSON Home Assistant answers with)
