@@ -15,7 +15,7 @@ from octavia.registry import Registry
 _FILLER = re.compile(
     r"^(?:(?:could|can|would|will) you |please |hey |okay |ok |um+ |uhm? )+"
 )
-_ALL = {"all the lights", "all lights", "all of the lights", "everything"}
+_ALL = {"all the lights", "everything"}
 _HERE = {"lights", "the lights", "lights in here", "the lights in here", "in here"}
 _State = Literal["on", "off"]
 
@@ -71,10 +71,7 @@ def parse(transcript: str, registry: Registry) -> list[Intent] | None:
     resolving them to areas is areas.resolve's job.
     """
     names = {
-        name
-        for area in registry.areas
-        for name in (_words(area.name), *map(_words, area.aliases))
-        if name
+        _words(name) for area in registry.areas for name in (area.name, *area.aliases)
     }
     text = _clean(transcript)
     if (one := _clause(text, names)) is not None:

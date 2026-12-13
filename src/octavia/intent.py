@@ -13,8 +13,12 @@ from octavia.exceptions import OctaviaError
 TIMEOUT_S = 2.0
 
 
-class ModelUnavailable(OctaviaError):  # noqa: N818 (the spec's name)
+# ruff: disable[N818]  (the name the spec gives it)
+class ModelUnavailable(OctaviaError):
     """Raised when the model fails, answers badly, or takes longer than it may."""
+
+
+# ruff: enable[N818]
 
 
 @dataclass(frozen=True)
@@ -193,7 +197,7 @@ async def interpret(
 def _switch(call: dict[str, Any]) -> SwitchAreas:
     function = call["function"]
     if function["name"] != "set_area_lights":
-        raise ValueError(f"unknown tool {function['name']!r}")
+        raise ModelUnavailable(f"unknown tool {function['name']!r}")
     arguments = json.loads(function["arguments"])
     areas, state = arguments["areas"], arguments["state"]
     if not (
@@ -202,5 +206,5 @@ def _switch(call: dict[str, Any]) -> SwitchAreas:
         and all(isinstance(area, str) for area in areas)
         and state in ("on", "off")
     ):
-        raise ValueError(f"bad arguments {arguments!r}")
+        raise ModelUnavailable(f"bad arguments {arguments!r}")
     return SwitchAreas(areas, state)
