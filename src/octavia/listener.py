@@ -19,8 +19,6 @@ Vad = Callable[[Frame], bool]
 _RING_FRAMES = 8_000 // FRAME_MS
 _SILENCE_FRAMES = math.ceil(500 / FRAME_MS)
 _FOLLOW_UP_FRAMES = math.ceil(5_000 / FRAME_MS)
-# openWakeWord keeps scoring the name high for a few frames after it was said.
-_DEAF_FRAMES = math.ceil(1_500 / FRAME_MS)
 _SILERO_CHUNK = 512
 _SPEECH_SCORE = 0.5
 
@@ -64,7 +62,7 @@ class Utterances:
         self._wake = wake
         self._vad = vad
         self._ring: deque[_Slot] = deque(maxlen=_RING_FRAMES)
-        self._deaf = 0  # frames left in which a wake hit is the last one's echo
+        self._hot = False  # the detector fired on the last frame
 
     def __aiter__(self) -> Self:
         return self
@@ -98,8 +96,9 @@ class Utterances:
         frame = await anext(self._frames, None)
         if frame is None:
             return None
-        woke = self._wake.feed(frame) and not self._deaf
-        self._deaf = max(self._deaf - 1, 0)
+        # openWakeWord keeps scoring high for frames after a name: that is one name.
+        hot = self._wake.feed(frame)
+        woke, self._hot = hot and not self._hot, hot
         return _Slot(frame, self._vad(frame), monotonic()), woke
 
     async def _until_silence(self, heard: list[_Slot], detected_at: float) -> Utterance:
@@ -109,7 +108,6 @@ class Utterances:
             quiet = 0 if read[0].speech else quiet + 1
         # The utterance ends where speech did; if there was none, at the first frame.
         last = max((i for i, s in enumerate(heard) if s.speech), default=0)
-        self._deaf = _DEAF_FRAMES
         audio = np.concatenate([s.frame for s in heard[: last + 1]])
         return Utterance(audio, detected_at, heard[last].at)
 
