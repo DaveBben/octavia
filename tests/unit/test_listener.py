@@ -257,6 +257,19 @@ async def test_no_request_is_waited_for_after_an_utterance_that_was_cut(
     assert await heard.follow_up(first) is None
 
 
+# already passing: it guards the cap running out during the 5 s wait.
+@pytest.mark.anyio
+async def test_no_request_is_taken_when_the_cap_runs_out_during_the_wait(
+    clock: FakeClock,
+) -> None:
+    # The name at 12, talk on to 149; the cap is at 199, and the next speech
+    # (210) comes after it, though inside 5 s of the end of the first utterance.
+    heard, _ = stream(400, spans(range(10, 150), range(210, 260)), [12], clock)
+    first = await anext(heard)
+
+    assert await heard.follow_up(first) is None
+
+
 # already passing: it guards the cap's count being per utterance, not from the
 # first wake hit ever.
 @pytest.mark.anyio
