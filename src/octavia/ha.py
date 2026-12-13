@@ -94,6 +94,8 @@ class HomeAssistant:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
+        # Here, not in _keep_connected: a task cancelled before it starts runs nothing.
+        self._lost()
 
     async def switch(
         self, entity_ids: list[str], state: Literal["on", "off"]
@@ -200,14 +202,18 @@ class HomeAssistant:
                 await self._session()
             except Exception:
                 logger.warning("Home Assistant connection lost", exc_info=True)
-            self._ws = None
-            for future in self._pending.values():
-                if not future.done():
-                    future.set_exception(HAUnreachableError("connection lost"))
-            for events in self._watchers.values():
-                events.put_nowait(None)
-            self._first_attempt.set()
+            self._lost()
             await asyncio.sleep(self._reconnect_delay_s)
+
+    def _lost(self) -> None:
+        """Tell everyone waiting on the connection that it is gone."""
+        self._ws = None
+        for future in self._pending.values():
+            if not future.done():
+                future.set_exception(HAUnreachableError("connection lost"))
+        for events in self._watchers.values():
+            events.put_nowait(None)
+        self._first_attempt.set()
 
     async def _session(self) -> None:
         # No proxy: the token goes to Home Assistant directly.
