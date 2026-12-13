@@ -186,12 +186,12 @@ class HomeAssistant:
         """Each entity's state now; drops the changes already queued in `events`."""
         states = await self._command({"type": "get_states"})
         # Changes read before the answer are in it already; left queued, an old
-        # one would count as the light's answer to the call.
+        # one would count as the light's answer to the call. A lost connection
+        # dropped here still fails the call: _ws is None by then.
         # shortcut: also drops changes read in the instant after the answer, before
         # this resumes; mark the queue in _read if that window ever matters.
         while not events.empty():
-            if events.get_nowait() is None:
-                raise HAUnreachableError("lost the connection while switching")
+            events.get_nowait()
         return {s["entity_id"]: s["state"] for s in states}
 
     async def _keep_connected(self) -> None:
