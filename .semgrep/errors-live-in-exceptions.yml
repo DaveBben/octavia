@@ -1,0 +1,22 @@
+rules:
+  - id: errors-live-in-exceptions
+    languages: [python]
+    severity: ERROR
+    paths:
+      include:
+        - "src/**"
+      exclude:
+        - "src/**/exceptions.py"
+    patterns:
+      - pattern: |
+          class $C(...):
+              ...
+      - metavariable-regex:
+          metavariable: $C
+          # A leading underscore marks an error private to its module.
+          regex: ^[A-Z]\w*(Error|Exception)$
+    message: >-
+      Define a public error class in exceptions.py, under OctaviaError,
+      and import it here. A caller looks in one module for everything this
+      package raises. An error no caller should catch stays here with a leading
+      underscore.

@@ -1,0 +1,18 @@
+rules:
+  - id: no-broad-except-rewrap
+    languages: [python]
+    severity: ERROR
+    paths:
+      include:
+        - "src/**"
+    pattern: |
+      try:
+          ...
+      except Exception as $E:
+          ...
+          raise $ERR(...) from $E
+    message: >-
+      `except Exception` here also catches this package's own errors raised
+      inside the try, and wraps them a second time. Name the exceptions the
+      calls can raise, such as `except (OSError, ValueError) as error:`, or put
+      `except OctaviaError: raise` above this handler.

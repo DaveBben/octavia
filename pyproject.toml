@@ -69,9 +69,10 @@ src = ["src"]
 extend-exclude = ["vulture_whitelist.py", ".semgrep"]
 
 [tool.ruff.lint]
-# PLR1702 (the nesting guard below) is still a ruff preview rule. Enable preview
-# but gate it to explicitly-selected rules, so only PLR1702 is turned on and
-# every other family keeps its stable behaviour.
+# PLR1702 (the nesting guard below) and RUF029 (an `async def` that awaits
+# nothing) are still ruff preview rules. Enable preview but gate it to
+# explicitly-selected rules, so only those two are turned on and every other
+# family keeps its stable behaviour.
 preview = true
 explicit-preview-rules = true
 select = [
@@ -79,7 +80,7 @@ select = [
     "A", "C4", "DTZ", "PIE", "RET", "TC", "ARG", "FURB", "TRY", "PLE",
     "PLW", "PLR", "BLE", "C90", "N", "PGH", "PT", "TID", "G", "LOG",
     "EM", "RSE", "SLF", "FBT", "FLY", "T20", "ANN", "ERA", "W", "ASYNC",
-    "ISC", "INP", "YTT", "EXE", "PLR1702",
+    "ISC", "INP", "YTT", "EXE", "PLR1702", "RUF029",
 ]
 ignore = [
     # Line length is the formatter's job.
@@ -175,12 +176,16 @@ root_package = "octavia"
 
 [[tool.importlinter.contracts]]
 # __main__ -> logger is the only first-party import in the package today.
+# exhaustive: a module missing from `layers` fails the contract, so a new
+# module cannot be added without saying where it sits.
 name = "The entry point sits above the library modules"
 type = "layers"
+containers = ["octavia"]
+exhaustive = true
 layers = [
-    "octavia.__main__",
-    "octavia.logger",
-    "octavia.exceptions",
+    "__main__",
+    "logger",
+    "exceptions",
 ]
 
 [[tool.importlinter.contracts]]
@@ -199,6 +204,10 @@ modules = [
 # `./check --full` mutates the modules changed since main; `./check --scheduled`
 # mutates all of src/. Inspect survivors with `uv run mutmut results`.
 source_paths = ["src/"]
+# mutmut runs the tests inside mutants/, a copy holding only src/ and tests/.
+# A test that reads any other file, such as a config file in the repository
+# root, fails there until that file is named here:
+# also_copy = ["settings.toml"]
 
 [tool.vulture]
 # vulture_whitelist.py holds the confirmed false positives. Without it the
@@ -216,7 +225,9 @@ addopts = "-ra -q --strict-markers --strict-config --disable-socket --allow-unix
 timeout = 60
 filterwarnings = ["error"]
 xfail_strict = true
-markers = ["slow", "integration", "property"]
+# slow: a test that needs over a second of real time; see tests/conftest.py.
+# Hypothesis marks its own tests: select them with `-m hypothesis`.
+markers = ["slow", "integration"]
 
 [tool.coverage.run]
 source = ["src"]

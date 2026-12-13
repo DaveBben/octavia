@@ -69,7 +69,7 @@ repos:
         stages: [pre-push]
       - id: semgrep
         name: semgrep
-        entry: uv run semgrep --config .semgrep --error --quiet
+        entry: uv run semgrep --config .semgrep --error --quiet --disable-nosem
         language: system
         types: [python]
         pass_filenames: false

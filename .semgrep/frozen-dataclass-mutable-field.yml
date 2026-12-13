@@ -1,0 +1,28 @@
+rules:
+  - id: frozen-dataclass-mutable-field
+    languages: [python]
+    severity: ERROR
+    paths:
+      include:
+        - "src/**"
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              @dataclass(..., frozen=True, ...)
+              class $C(...):
+                  ...
+          - pattern-inside: |
+              @dataclasses.dataclass(..., frozen=True, ...)
+              class $C(...):
+                  ...
+      - pattern-either:
+          - pattern: "$F: list[...]"
+          - pattern: "$F: dict[...]"
+          - pattern: "$F: set[...]"
+          - pattern: "$F: list[...] = $X"
+          - pattern: "$F: dict[...] = $X"
+          - pattern: "$F: set[...] = $X"
+    message: >-
+      A frozen dataclass with a list, dict or set field can still be changed
+      through that field, and cannot be hashed. Use tuple[...], frozenset[...]
+      or collections.abc.Mapping for the field.

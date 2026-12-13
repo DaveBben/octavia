@@ -39,7 +39,7 @@ jobs:
       - name: Import contracts
         run: uv run lint-imports
       - name: Semgrep rules
-        run: uv run semgrep --config .semgrep --error --quiet
+        run: uv run semgrep --config .semgrep --error --quiet --disable-nosem
       - name: Hook self-tests
         run: |
           python3 .claude/hooks/guard.py --self-test

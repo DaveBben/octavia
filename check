@@ -4,35 +4,83 @@
 #                   code, dependency hygiene, workflow security, the hook
 #                   self-tests, and the tests with the coverage floor
 #   ./check --full  ./check, then pip-audit, gitleaks over the branch's commits,
+#                   the test files changed since main 20 times under CPU load,
 #                   and mutmut over the modules changed since main. Reports
 #                   known vulnerabilities and surviving mutants, and fails on
-#                   none of them.
+#                   neither. Fails when mutmut cannot run, or a test fails
+#                   under load.
 #   ./check --scheduled  for CI's schedule, outside both gates: mutmut over all
-#                   of src/. Prints surviving mutants and fails on none of them.
+#                   of src/. Prints surviving mutants and fails only when mutmut
+#                   cannot run.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 fail() { echo "$*" >&2; exit 1; }
 
-# Run mutmut, drop the killed mutants (🎉) so survivors stand out, and report
-# its own exit. mutmut returns non-zero both for survivors (never gated here)
-# and for a crash, so PIPESTATUS[0] is surfaced, not swallowed by grep's status.
+# Run mutmut over the given module globs (all of src/ with none) and list the
+# mutants no test caught. `mutmut run` exits 0 when mutants survive, so a
+# non-zero exit is mutmut itself failing, and no mutant was tested: that fails.
+# Survivors are listed and never gated, because some mutants no test can kill.
+# gate.py reads the indented lines below and hands them to the agent.
 mutmut_report() {
-  uv run mutmut run "$@" | grep -v '🎉' || true
-  rc=${PIPESTATUS[0]}
-  [ "$rc" -eq 0 ] && return
-  # A survivor means a test did not catch the mutation: usually a weak or
-  # missing test. Not gated, because equivalent mutants can never be killed.
-  echo "mutmut exited $rc; not gated. Each survivor above means a test let the"
-  echo "mutation through: strengthen the test that should have caught it, or"
-  echo "confirm the mutant is equivalent. Do not add a test only to kill one."
+  if ! out=$(uv run mutmut run "$@" 2>&1); then
+    echo "$out" | tail -n 30
+    fail "mutmut could not run, so no mutant was tested. The usual cause is a test that reads a file outside src/ and tests/, which mutmut does not copy into mutants/: name the file in also_copy under [tool.mutmut] in pyproject.toml."
+  fi
+  # Each glob is <package>.<module>.*; a result line starts with that prefix.
+  prefixes=()
+  for glob in "$@"; do prefixes+=(-e "    ${glob%\*}"); done
+  [ ${#prefixes[@]} -gt 0 ] || prefixes=(-e "")
+  survivors=$(uv run mutmut results | grep -E ': (survived|no tests|timeout|suspicious)$' | grep -F "${prefixes[@]}" || true)
+  if [ -z "$survivors" ]; then
+    echo "mutmut: every mutant was caught"
+    return
+  fi
+  echo "mutmut: $(echo "$survivors" | wc -l | tr -d ' ') mutants no test caught; not gated. Each one means a test let"
+  echo "the change through: see it with 'uv run mutmut show <name>', then strengthen"
+  echo "the test that should have caught it, or confirm no caller could tell the"
+  echo "difference. Do not add a test only to kill one."
+  echo "$survivors"
+}
+
+# Run the test files changed since $1 20 times beside four busy processes a
+# core, to imitate a crowded CI runner. Fewer does nothing on macOS, which
+# favours a newly started process: measured on 16 cores, 32 busy loops slowed
+# a 37 ms burst of work to 38 ms, and 64 slowed it to about 200 ms. A test that
+# passes alone and fails here waits on real time or races the code.
+tests_under_load() {
+  files=$(git diff --name-only --diff-filter=d "$1" -- tests | grep -E '(^|/)test_[^/]*\.py$' || true)
+  if [ -z "$files" ]; then
+    echo "tests under load: no test file changed since main; skipped"
+    return
+  fi
+  pids=()
+  for _ in $(seq $(($(getconf _NPROCESSORS_ONLN) * 4))); do
+    (while :; do :; done) &
+    pids+=($!)
+  done
+  # wait, with its output dropped, so the shell does not report each one killed.
+  stop_load() { kill "${pids[@]}" 2>/dev/null || true; wait "${pids[@]}" 2>/dev/null || true; }
+  trap stop_load EXIT
+  for run in $(seq 20); do
+    # Hypothesis tests are left out: their per-example deadline is about the
+    # machine, not the code. TEST_BUDGET=off: the 1 s budget in conftest.py
+    # would fail slow machines, which is what this loop imitates.
+    # shellcheck disable=SC2086  # $files is a list of paths
+    if ! out=$(TEST_BUDGET=off uv run pytest -q -x -p no:cacheprovider -m "not hypothesis" $files 2>&1); then
+      echo "$out" | tail -n 40
+      fail "A changed test failed on run $run of 20 under CPU load, though it passes alone, so it waits on real time or races the code. Wait on the event the test needs, not on the clock. Never widen a bound or add a retry to pass."
+    fi
+  done
+  stop_load
+  trap - EXIT
+  echo "tests under load: 20 runs passed"
 }
 
 mode=${1:-}
 case $mode in
   "" | --full) ;;
   --scheduled)
-    # Survivors are reported, never gated: some mutants no test can kill.
     mutmut_report
     exit 0 ;;
   *) echo "usage: ./check [--full|--scheduled]" >&2; exit 2 ;;
@@ -42,7 +90,8 @@ uv run ruff format --check .
 uv run ruff check .
 uv run mypy src tests .claude/hooks/guard.py .claude/hooks/gate.py
 uv run lint-imports
-uv run semgrep --config .semgrep --error --quiet
+# --disable-nosem: a `# nosemgrep` comment must not switch a rule off.
+uv run semgrep --config .semgrep --error --quiet --disable-nosem
 uv run vulture
 uv run deptry src
 uv run zizmor --offline --quiet .github
@@ -80,10 +129,11 @@ mcp under semgrep, waits for that package's next release: uv tree --invert --pac
   fi
 
   # mutmut has no diff option, so each module changed since main is mutated
-  # whole. A shallow clone with no main to diff against skips this step.
+  # whole. A shallow clone with no main to diff against skips both steps.
   if [ -z "$base" ]; then
-    echo "mutmut: no main branch to diff against; skipped"
+    echo "tests under load, mutmut: no main branch to diff against; skipped"
   else
+    tests_under_load "$base"
     globs=$(git diff --name-only --diff-filter=d "$base" -- 'src/*.py' | sed 's|^src/||; s|\.py$|.*|; s|/|.|g')
     if [ -z "$globs" ]; then
       echo "mutmut: no source changed since main; skipped"

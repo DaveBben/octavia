@@ -24,8 +24,8 @@ uv run octavia
 
 ```bash
 ./check         # format, lint, types, import contracts, semgrep, dead code, deptry, zizmor, tests with the coverage floor
-./check --full  # ./check, then pip-audit (reported, not gated), gitleaks over the branch, and mutmut over the modules changed since main
-./check --scheduled  # mutmut over all of src/, for CI's schedule; gates nothing
+./check --full  # ./check, then pip-audit (reported, not gated), gitleaks over the branch, the changed test files 20 times under CPU load, and mutmut over the modules changed since main (survivors listed, not gated)
+./check --scheduled  # mutmut over all of src/, for CI's schedule; fails only when mutmut cannot run
 ```
 
 They also run on their own:

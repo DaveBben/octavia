@@ -1,0 +1,20 @@
+rules:
+  - id: no-assert-in-fake
+    languages: [python]
+    severity: ERROR
+    paths:
+      include:
+        - "tests/**"
+    patterns:
+      - pattern: assert ...
+      - pattern-inside: |
+          class $C(...):
+              ...
+      - metavariable-regex:
+          metavariable: $C
+          regex: ^(?!Test)
+    message: >-
+      Do not assert inside a fake or helper class. In a fake server the assert
+      runs in the server's task, where the failure is swallowed or becomes a
+      dropped connection that an error test then passes on. Record what the
+      fake was sent, and assert on the record in the test.

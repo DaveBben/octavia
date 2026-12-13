@@ -8,8 +8,10 @@
   pr    On PreToolUse: before a command or tool that opens a pull or merge
         request, runs ./check --full in the repository the command runs in (a
         leading `cd X` or `git -C X`), unless the same tree already passed it,
-        and refuses the request when it fails. A pass on a branch that changes
-        more than DIFF_CAP lines against main asks the user first.
+        and refuses the request when it fails. A pass asks the user first
+        when the branch changes more than DIFF_CAP lines against main, or adds
+        a line that switches a check off. Mutants no test caught are handed to
+        Claude with the result.
 
 A check that fails and then passes on the same tree has a flaky test: the pass
 goes through, and the user is shown the earlier failure.
@@ -35,6 +37,17 @@ BLOCK = 2  # exit code that blocks it and shows Claude the message on stderr
 FAILURE_TAIL = 4000  # bytes of a failure's output kept for Claude
 FLAKE_TAIL = 1500  # bytes of the earlier failure kept in a flake message
 DIFF_CAP = 400  # changed lines past which a pull request asks; review finds fewer defects past 200 to 400
+SURVIVOR = re.compile(
+    r"^\s+\S+: (?:survived|no tests|timeout|suspicious)$", re.MULTILINE
+)
+SURVIVOR_CAP = 40  # mutants named to Claude; the rest are counted
+# A line that switches a check off for some code, in any of the tools ./check runs.
+SUPPRESSION = re.compile(
+    r"ruff: disable|per-file-ignores|per_rule_ignores|ignore_missing_imports|ignore_errors"
+)
+WHITELIST = "vulture_whitelist.py"
+# Files that name these settings without using them: the hooks, the rules, prose.
+NOT_CODE = re.compile(r"^(\.claude/hooks/|\.semgrep/)|\.md$")
 
 
 def git(d: str, *args: str) -> bytes | None:
@@ -96,10 +109,11 @@ def read(path: Path) -> str:
         return ""
 
 
-def check(root: str, args: list[str], stamp: str) -> tuple[str | None, str | None]:
+def check(root: str, args: list[str], stamp: str) -> tuple[str | None, str | None, str]:
     """Runs ./check with args unless this tree already passed.
 
-    Returns (the output of a failure or None, a flake message or None).
+    Returns (the output of a failure or None, a flake message or None, the
+    output of a pass that ran just now).
 
     shortcut: the stamp files are read-then-written with no lock, so two hooks
     running at once, or a tree edited mid-run, can stamp a tree as passed that
@@ -111,7 +125,7 @@ def check(root: str, args: list[str], stamp: str) -> tuple[str | None, str | Non
     failed = path.with_name(path.name + "-failed")
     key = tree_state(root)
     if read(path) == key:
-        return None, None
+        return None, None, ""
     r = subprocess.run(
         ["./check", *args], cwd=root, capture_output=True, text=True, check=False
     )
@@ -120,15 +134,20 @@ def check(root: str, args: list[str], stamp: str) -> tuple[str | None, str | Non
         earlier = read(failed)
         if earlier.startswith(key + "\n"):
             failed.unlink()
-            return None, (
-                f"./check {' '.join(args)}".strip()
-                + " failed and then passed on the same tree, so a test "
-                "is flaky. Earlier failure:\n" + earlier[len(key) + 1 :][-FLAKE_TAIL:]
+            return (
+                None,
+                (
+                    f"./check {' '.join(args)}".strip()
+                    + " failed and then passed on the same tree, so a test "
+                    "is flaky. Earlier failure:\n"
+                    + earlier[len(key) + 1 :][-FLAKE_TAIL:]
+                ),
+                r.stdout,
             )
-        return None, None
+        return None, None, r.stdout
     out = (r.stdout + r.stderr)[-FAILURE_TAIL:]
     failed.write_text(key + "\n" + out)
-    return out, None
+    return out, None, ""
 
 
 def passed(flake: str | None) -> tuple[int, str, str]:
@@ -136,16 +155,59 @@ def passed(flake: str | None) -> tuple[int, str, str]:
     return OK, json.dumps({"systemMessage": flake}) if flake else "", ""
 
 
-def changed_lines(root: str) -> int:
-    """Lines the branch adds and removes against main, uv.lock left out; 0 with no main."""
+def base_of(root: str) -> str | None:
+    """The commit the branch left main at, or None with no main."""
     base = git(root, "merge-base", "HEAD", "main") or git(
         root, "merge-base", "HEAD", "origin/main"
     )
+    return base.decode().strip() if base else None
+
+
+def survivors(out: str) -> str | None:
+    """What to tell Claude about the mutants ./check --full listed, or None."""
+    names = [line.strip() for line in SURVIVOR.findall(out)]
+    if not names:
+        return None
+    more = len(names) - SURVIVOR_CAP
+    return (
+        f"./check --full passed, and mutmut found {len(names)} mutants no test caught. "
+        "Each means a test let that change to the code through. Before you report "
+        "the work as done, look at each with `uv run mutmut show <name>`: strengthen "
+        "the test that should have caught it, or say why no caller could tell the "
+        "difference. Do not add a test only to kill one.\n"
+        + "\n".join(names[:SURVIVOR_CAP])
+        + (f"\nand {more} more: uv run mutmut results" if more > 0 else "")
+    )
+
+
+def suppressions(root: str) -> list[str]:
+    """Lines the branch adds that switch a check off, as `path: line`."""
+    base = base_of(root)
+    if not base:
+        return []
+    diff = (git(root, "diff", "--unified=0", base, "HEAD") or b"").decode(
+        errors="replace"
+    )
+    found, path = [], ""
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:]
+            continue
+        if not line.startswith("+") or NOT_CODE.search(path):
+            continue
+        text = line[1:].strip()
+        listed = path == WHITELIST and text and not text.startswith("#")
+        if listed or SUPPRESSION.search(text):
+            found.append(f"{path}: {text}")
+    return found
+
+
+def changed_lines(root: str) -> int:
+    """Lines the branch adds and removes against main, uv.lock left out; 0 with no main."""
+    base = base_of(root)
     if not base:
         return 0
-    rows = (
-        git(root, "diff", "--numstat", base.decode().strip(), "HEAD") or b""
-    ).decode()
+    rows = (git(root, "diff", "--numstat", base, "HEAD") or b"").decode()
     n = 0
     for row in rows.splitlines():
         added, removed, path = row.split("\t", 2)
@@ -154,19 +216,39 @@ def changed_lines(root: str) -> int:
     return n
 
 
-def too_big(root: str, flake: str | None) -> tuple[int, str, str] | None:
-    """An ask for a branch over DIFF_CAP changed lines, else None."""
+def reasons_to_ask(root: str) -> list[str]:
+    """Why the user should see this pull request before it opens; empty when none."""
+    reasons = []
     n = changed_lines(root)
-    if n <= DIFF_CAP:
-        return None
-    ask = {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "ask",
-        "permissionDecisionReason": f"This branch changes {n} lines against main, over the "
-        f"{DIFF_CAP}-line cap for one pull request. Approve only when it cannot be split "
-        "into slices that each ship alone.",
+    if n > DIFF_CAP:
+        reasons.append(
+            f"This branch changes {n} lines against main, over the {DIFF_CAP}-line "
+            "cap for one pull request. Approve only when it cannot be split into "
+            "slices that each ship alone."
+        )
+    off = suppressions(root)
+    if off:
+        reasons.append(
+            f"This branch adds {len(off)} lines that switch a check off. Approve "
+            "only the ones you agreed to: " + "; ".join(off[:10])
+        )
+    return reasons
+
+
+def opened(root: str, flake: str | None, note: str | None) -> tuple[int, str, str]:
+    """The result of a pull request whose ./check --full passed."""
+    spec: dict[str, object] = {}
+    reasons = reasons_to_ask(root)
+    if reasons:
+        spec["permissionDecision"] = "ask"
+        spec["permissionDecisionReason"] = " ".join(reasons)
+    if note:
+        spec["additionalContext"] = note
+    if not spec:
+        return passed(flake)
+    out: dict[str, object] = {
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", **spec}
     }
-    out: dict[str, object] = {"hookSpecificOutput": ask}
     if flake:
         out["systemMessage"] = flake
     return OK, json.dumps(out), ""
@@ -192,7 +274,7 @@ def gate(mode: str, inp: dict[str, object]) -> tuple[int, str, str]:
         return OK, "", ""
     root = top.decode().strip()
     if mode == "stop":
-        out, flake = check(root, [], "guardrails-check")
+        out, flake, _ = check(root, [], "guardrails-check")
         if out is None:
             return passed(flake)
         if inp.get("stop_hook_active"):
@@ -208,9 +290,9 @@ def gate(mode: str, inp: dict[str, object]) -> tuple[int, str, str]:
             "",
             "./check failed. Fix the cause; never silence a check to pass it.\n" + out,
         )
-    out, flake = check(root, ["--full"], "guardrails-full")
+    out, flake, said = check(root, ["--full"], "guardrails-full")
     if out is None:
-        return too_big(root, flake) or passed(flake)
+        return opened(root, flake, survivors(said))
     return (
         BLOCK,
         "",
@@ -254,6 +336,7 @@ def self_test() -> None:
     with tempfile.TemporaryDirectory() as parent:
         _scenarios(parent)
         _cap_scenario(parent)
+        _ask_scenarios(parent)
     print("self-test passed")
 
 
@@ -281,6 +364,44 @@ def _cap_scenario(parent: str) -> None:
     assert '"ask"' in out, "a branch over the cap asks"
     git_t("checkout", "-q", "main")
     assert pr()[1] == "", "a branch under the cap does not ask"
+
+
+def _ask_scenarios(parent: str) -> None:
+    # ./check passes and lists two mutants the way the real one does.
+    t = _repo(
+        parent,
+        "echo 'mutmut: 2 mutants no test caught; not gated.'\n"
+        "echo '    pkg.mod.x_f__mutmut_1: survived'\n"
+        "echo '    pkg.mod.x_f__mutmut_2: no tests'\n",
+    )
+
+    def git_t(*a: str) -> None:
+        _run(t, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+
+    def pr() -> str:
+        return gate(
+            "pr",
+            {"cwd": t, "tool_name": "Bash", "tool_input": {"command": "gh pr create"}},
+        )[1]
+
+    git_t("checkout", "-q", "-b", "main")
+    git_t("add", "check")
+    git_t("commit", "-q", "-m", "x")
+    git_t("checkout", "-q", "-b", "work")
+    _write(f"{t}/a.py", "x = 1  # ruff: disable[E501]\n")
+    _write(f"{t}/{WHITELIST}", "# a comment\n_.unused\n")
+    _write(f"{t}/notes.md", "ruff: disable is how you switch a rule off\n")
+    git_t("add", ".")
+    git_t("commit", "-q", "-m", "work")
+    out = pr()
+    assert "pkg.mod.x_f__mutmut_1: survived" in out, "survivors reach Claude"
+    assert "pkg.mod.x_f__mutmut_2: no tests" in out, "and so do untested mutants"
+    assert '"ask"' in out, "an added suppression asks"
+    assert "adds 2 lines" in out, "the code line and the whitelist line, not the prose"
+    again = pr()
+    assert "survived" not in again, "a tree that already passed lists no mutants"
+    assert '"ask"' in again, "but still asks about the suppression"
+    assert survivors("mutmut: every mutant was caught\n") is None, "no survivors"
 
 
 def _scenarios(parent: str) -> None:
