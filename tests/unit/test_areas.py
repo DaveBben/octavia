@@ -1,3 +1,5 @@
+import pytest
+
 from octavia.areas import resolve
 from octavia.registry import Area, Light, Registry
 
@@ -139,3 +141,35 @@ def test_spoken_case_is_ignored_against_a_same_sounding_name() -> None:  # AC-19
 def test_alias_case_is_ignored_against_a_same_sounding_name() -> None:  # AC-19 row 1
     r = reg([("haul", "haul"), ("hw", "hallway")], ["haul", "hw"], {"Hall": "hw"})
     assert resolve("hall", r) == Area("hw", "hallway", ("Hall",))
+
+
+@pytest.mark.parametrize("order", [("b1", "b2"), ("b2", "b1")])
+def test_near_miss_of_a_numbered_area_picks_that_number(
+    order: tuple[str, str],
+) -> None:  # AC-19
+    names = {"b1": "Bedroom 1", "b2": "Bedroom 2"}
+    r = reg([(i, names[i]) for i in order], ["b1", "b2"])
+    assert resolve("bed room 2", r) == Area("b2", "Bedroom 2")
+
+
+@pytest.mark.parametrize("order", [("b11", "b12"), ("b12", "b11")])
+def test_near_miss_of_a_two_digit_number_picks_that_number(
+    order: tuple[str, str],
+) -> None:  # AC-19
+    names = {"b11": "Bedroom 11", "b12": "Bedroom 12"}
+    r = reg([(i, names[i]) for i in order], ["b11", "b12"])
+    assert resolve("bed room 12", r) == Area("b12", "Bedroom 12")
+
+
+def test_number_word_said_matches_the_digit_in_the_name() -> None:  # AC-19
+    r = reg([("b1", "Bedroom 1"), ("b2", "Bedroom 2")], ["b1", "b2"])
+    assert resolve("bed room two", r) == Area("b2", "Bedroom 2")
+
+
+def test_digit_in_an_alias_counts_too() -> None:  # AC-19
+    r = reg(
+        [("g1", "guest suite"), ("g2", "spare")],
+        ["g1", "g2"],
+        {"Room 2": "g2", "Room 1": "g1"},
+    )
+    assert resolve("rum 2", r) == Area("g2", "spare", ("Room 2",))
