@@ -278,8 +278,10 @@ def hear(config: Config) -> Hear:
         *,
         stt: SttMode = "ok",
         model: ModelMode = "ok",
-        timeout_s: float = 2.0,
     ) -> Heard:
+        # A short limit only for the side that stalls: the other must not run out
+        # of time on a busy machine.
+        short, normal = 0.1, 2.0
         speech = FakeSpeechToText(clip, stt)
         fake_model = FakeModel(model)
         lights = FakeLights(dict(before))
@@ -288,14 +290,17 @@ def hear(config: Config) -> Hear:
             LLM_URL,
             config.model,
             transport=httpx.MockTransport(fake_model.handle),
-            timeout_s=timeout_s,
+            timeout_s=short if model == "stall" else normal,
         )
         async with serve(speech.handle, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             if stt == "down":
                 server.close()
                 await server.wait_closed()
-            transcriber = Transcriber(f"ws://127.0.0.1:{port}/", timeout_s=timeout_s)
+            transcriber = Transcriber(
+                f"ws://127.0.0.1:{port}/",
+                timeout_s=short if stt == "stall" else normal,
+            )
             outside = Outside(ClipAudio(clip), player, transcriber, interpreter, lights)
             try:
                 async with asyncio.timeout(10):  # a hang fails here, not in 60 s
@@ -469,9 +474,7 @@ async def test_speech_to_text_crashed_says_couldnt_and_changes_nothing(
 async def test_speech_to_text_too_slow_says_couldnt_and_changes_nothing(
     hear: Hear,
 ) -> None:
-    heard = await hear(
-        "turn_on", states(living_room="off", kitchen="off"), stt="stall", timeout_s=0.1
-    )
+    heard = await hear("turn_on", states(living_room="off", kitchen="off"), stt="stall")
 
     assert heard.states == states(living_room="off", kitchen="off")
     assert heard.played == ["couldnt"]
@@ -506,7 +509,6 @@ async def test_the_model_too_slow_says_couldnt_and_changes_nothing(
         "switch_on",
         states(living_room="off", kitchen="off"),
         model="stall",
-        timeout_s=0.1,
     )
 
     assert heard.states == states(living_room="off", kitchen="off")

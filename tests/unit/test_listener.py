@@ -584,6 +584,19 @@ async def test_a_request_with_the_name_in_it_after_a_bare_name_is_handled_once(
 
 
 @pytest.mark.anyio
+async def test_a_request_with_the_name_in_it_is_done_once_though_more_names_came_since(
+    clock: FakeClock,
+) -> None:
+    # As above, then a third name at 85-92, all heard before the handler asks.
+    speech = spans(range(10, 13), range(43, 62), range(85, 93))
+    heard, _ = stream(120, speech, [12, 47, 90], clock)
+    first = await anext(heard)
+    await collect(heard)
+
+    assert await heard.follow_up(first) is None
+
+
+@pytest.mark.anyio
 async def test_a_follow_up_still_waiting_when_its_frames_are_no_longer_kept_gives_none(
     clock: FakeClock,
 ) -> None:

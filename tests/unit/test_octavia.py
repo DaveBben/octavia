@@ -137,22 +137,38 @@ def test_main_builds_each_part_from_the_config_and_closes_the_model_client(
     monkeypatch.setenv("OCTAVIA_HA_TOKEN", "a-token")
     monkeypatch.setenv("LOG_JSON", "false")
 
-    assert main([str(a_config_file(tmp_path, "ws://ha.test:8123/api/websocket"))]) == 0
+    # Every value differs from the repository's octavia.toml and the defaults.
+    path = tmp_path / "other.toml"
+    path.write_text(
+        'ha_url = "ws://ha.test:8123/api/websocket"\n'
+        'notify_service = "notify.test"\n'
+        'speaker_area_id = "kitchen"\n'
+        'llm_url = "http://llm.test:9000/v1"\n'
+        'model = "qwen3-8b"\n'
+        'stt_url = "ws://stt.test:9001/realtime"\n'
+        'audio_source = "mic-b"\n'
+        'audio_sink = "speaker-b"\n'
+        "wake_threshold = 0.7\n"
+        "switch_timeout_s = 1.5\n"
+        'log_dir = "log"\n'
+    )
+
+    assert main([str(path)]) == 0
 
     parts = {b.kind: b for b in built}
-    assert (parts["AudioIn"].args, parts["AudioIn"].kwargs) == (("octavia-mic",), {})
-    assert (parts["Player"].args, parts["Player"].kwargs) == (("octavia-speaker",), {})
+    assert (parts["AudioIn"].args, parts["AudioIn"].kwargs) == (("mic-b",), {})
+    assert (parts["Player"].args, parts["Player"].kwargs) == (("speaker-b",), {})
     assert (parts["SpeechClient"].args, parts["SpeechClient"].kwargs) == (
-        ("ws://ai-server.internal:8090/v1/audio/transcriptions/realtime",),
+        ("ws://stt.test:9001/realtime",),
         {},
     )
     assert (parts["ModelClient"].args, parts["ModelClient"].kwargs) == (
-        ("http://ai-server.internal:8080/v1", "qwen3-4b"),
+        ("http://llm.test:9000/v1", "qwen3-8b"),
         {},
     )
     assert (parts["HAClient"].args, parts["HAClient"].kwargs) == (
         ("ws://ha.test:8123/api/websocket", "a-token"),
-        {"switch_timeout_s": 3.0},
+        {"switch_timeout_s": 1.5},
     )
     [outside] = handed
     handed_parts: list[object] = [
