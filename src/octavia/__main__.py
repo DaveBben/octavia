@@ -60,7 +60,7 @@ async def run(config: Config, outside: Outside) -> None:
     """Hear, understand and act until the audio ends, or SIGINT or SIGTERM."""
     heard = utterances(
         outside.audio,
-        WakeDetector(WAKE_MODEL, config.wake_threshold, outside.player),
+        WakeDetector(WAKE_MODEL, config.wake_threshold),
     )
     handler = Handler(
         outside.transcriber,

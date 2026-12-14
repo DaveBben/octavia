@@ -4,7 +4,6 @@ import asyncio
 import wave
 from collections.abc import AsyncIterator
 from pathlib import Path
-from time import monotonic
 
 import numpy as np
 import numpy.typing as npt
@@ -46,20 +45,10 @@ class AudioIn:
 class Player:
     def __init__(self, sink: str) -> None:
         self._sink = sink
-        # The wake detector reads these to ignore Octavia's own voice.
-        self.playing = False
-        self.ended_at = float("-inf")
 
     async def play(self, wav: Path) -> None:
         with wave.open(str(wav), "rb") as file:
             rate = file.getframerate()
             samples = np.frombuffer(file.readframes(file.getnframes()), dtype=np.int16)
             data = samples.reshape(-1, file.getnchannels())
-        self.playing = True
-        try:
-            await asyncio.to_thread(
-                sd.play, data, rate, device=self._sink, blocking=True
-            )
-        finally:
-            self.playing = False
-            self.ended_at = monotonic()
+        await asyncio.to_thread(sd.play, data, rate, device=self._sink, blocking=True)
