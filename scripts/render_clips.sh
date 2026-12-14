@@ -51,6 +51,8 @@ CLIPS: dict[str, list[str | float]] = {
     "name_then_silence": ["Octavia.", 7.0, "Turn on the living room."],
     # The request after the bare name says the name again: done once, one reply.
     "name_then_named_request": ["Octavia.", 1.0, "Octavia, turn on the living room."],
+    # The bare name's follow-up holds only the name again: its request is still done.
+    "name_twice_then_request": ["Octavia.", 1.0, "Octavia.", 1.0, "Turn on the living room."],
     "garbled": ["Octavia, turn on the mmhm."],
     "talk_about": ["Did Octavia turn the lights off?"],
     # A name like Octavia but not it, as from a TV: wakes the detector, fails the gate.

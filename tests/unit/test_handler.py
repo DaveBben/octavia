@@ -1095,22 +1095,25 @@ async def test_decided_myself_a_copy_whose_wake_or_end_falls_in_the_taken_audio_
     [("Octavia.", "didnt_catch.wav"), (TranscriptionError("over 2 s"), "couldnt.wav")],
     ids=["the_name_again", "speech_to_text_failed"],
 )
-async def test_open_question_the_copy_is_skipped_whatever_the_follow_up_gave(
+async def test_a_follow_up_that_held_no_request_leaves_its_copy_to_be_done(
     second: str | Exception, reply: str
 ) -> None:
-    # "Octavia.", then "Octavia." again (or a request STT fails on): the follow-up
-    # took that audio, so its copy is skipped, as the handler.py row says. The
-    # other reading would handle the copy too: a second reply, and a new wait.
+    # "Octavia.", "Octavia.", "Turn on the living room.": the follow-up holds only
+    # the name again, so the second name is still done on its own (owner,
+    # 2026-12-13). A follow-up STT fails on holds no request either: decided
+    # myself, as then the request is kept rather than lost.
+    copy = heard_at(3, 11.5, 12.0)
     w = world(
         ["Octavia.", second, "Octavia, turn on the living room"],
         follow_up=heard_at(2, 10.0, 12.0),
     )
 
-    await run_queue(w, heard_at(1, 10.0, 10.6), heard_at(3, 11.5, 12.0))
+    await run_queue(w, heard_at(1, 10.0, 10.6), copy)
 
-    assert len(w.transcriber.heard) == 2
-    assert w.said() == [reply]
-    assert states_of(w, LIVING_ROOM) == ["off"] * 4
+    assert len(w.transcriber.heard) == 3
+    assert w.transcriber.heard[2] is copy.audio
+    assert w.said() == [reply, "success.wav"]
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
 
 
 @pytest.mark.anyio

@@ -597,6 +597,24 @@ async def test_the_name_last_clip_has_its_name_heard_after_its_last_word(
     assert found[1].detected_at > found[1].ended_at
 
 
+async def test_a_name_then_the_name_again_then_a_request_says_didnt_catch_then_does_it(
+    hear: Hear,
+) -> None:
+    # "Octavia.", 1 s, "Octavia.", 1 s, "Turn on the living room." (owner, 2026-12-13)
+    heard = await hear(
+        "name_twice_then_request", states(living_room="off", kitchen="off")
+    )
+
+    assert heard.played == ["didnt_catch", "success"]
+    assert heard.states == states(living_room="on", kitchen="off")
+    assert heard.stt.sent == [
+        "Octavia.",
+        "Octavia. Octavia.",
+        "Octavia.",
+        "Octavia. Turn on the living room.",
+    ]
+
+
 async def test_a_garbled_request_says_didnt_catch_and_changes_nothing(
     hear: Hear,
 ) -> None:

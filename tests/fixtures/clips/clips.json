@@ -82,16 +82,21 @@
       "end": 78942
     }
   ],
-  "name_then_request_named_last": [
+  "name_twice_then_request": [
     {
       "text": "Octavia.",
-      "start": 17118,
-      "end": 27134
+      "start": 19523,
+      "end": 29371
     },
     {
-      "text": "Turn on the living room, Octavia.",
-      "start": 60002,
-      "end": 89092
+      "text": "Octavia.",
+      "start": 49838,
+      "end": 59462
+    },
+    {
+      "text": "Turn on the living room.",
+      "start": 78571,
+      "end": 96825
     }
   ],
   "garbled": [
@@ -132,6 +137,18 @@
       "text": "Octavia, turn off the kitchen.",
       "start": 66619,
       "end": 93842
+    }
+  ],
+  "name_then_request_named_last": [
+    {
+      "text": "Octavia.",
+      "start": 17118,
+      "end": 27134
+    },
+    {
+      "text": "Turn on the living room, Octavia.",
+      "start": 60002,
+      "end": 89092
     }
   ]
 }
