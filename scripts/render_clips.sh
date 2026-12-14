@@ -49,6 +49,8 @@ CLIPS: dict[str, list[str | float]] = {
     "name_middle": ["Could you, Octavia, turn on the living room lights?"],
     "name_then_long_pause": ["Octavia.", 4.0, "Turn on the living room."],
     "name_then_silence": ["Octavia.", 7.0, "Turn on the living room."],
+    # The request after the bare name says the name again: done once, one reply.
+    "name_then_named_request": ["Octavia.", 1.0, "Octavia, turn on the living room."],
     "garbled": ["Octavia, turn on the mmhm."],
     "talk_about": ["Did Octavia turn the lights off?"],
     # A name like Octavia but not it, as from a TV: wakes the detector, fails the gate.

@@ -415,6 +415,24 @@ async def test_a_bare_name_then_silence_says_didnt_catch_and_a_request_after_the
     assert heard.played == ["didnt_catch"]
 
 
+async def test_a_name_then_a_request_that_says_the_name_again_is_done_once(
+    hear: Hear,
+) -> None:
+    # "Octavia." then 1 s quiet, then "Octavia, turn on the living room.": the
+    # second name wakes the detector too, but the request gets one reply.
+    heard = await hear(
+        "name_then_named_request", states(living_room="off", kitchen="off")
+    )
+
+    assert heard.states == states(living_room="on", kitchen="off")
+    assert heard.played == ["success"]
+    assert [line["transcript"] for line in heard.log] == [
+        "Octavia. Octavia, turn on the living room."
+    ]
+    # The bare name, then it with the request; the request alone never.
+    assert heard.stt.sent == ["Octavia.", "Octavia. Octavia, turn on the living room."]
+
+
 async def test_a_garbled_request_says_didnt_catch_and_changes_nothing(
     hear: Hear,
 ) -> None:
@@ -567,20 +585,28 @@ class PacedClip(ClipAudio):
 
 
 class PacedPlayer(FakePlayer):
-    """Plays each phrase for as long as its WAV lasts, in the clip's time."""
+    """The real Player, its sound device playing each phrase for as long as its
+    WAV lasts, in the clip's time: anything that watches the player sees a reply."""
 
-    def __init__(self, audio: PacedClip) -> None:
+    def __init__(self, audio: PacedClip, monkeypatch: pytest.MonkeyPatch) -> None:
         super().__init__()
         self.audio = audio
+        self._loop: asyncio.AbstractEventLoop | None = None
+        monkeypatch.setattr("octavia.audio.sd.play", self._device_play)
 
-    async def play(self, wav: Path) -> None:
-        with wave.open(str(wav), "rb") as file:
-            seconds = file.getnframes() / file.getframerate()
-        self.playing = True
+    def _device_play(self, data: Frame, samplerate: int, **_kwargs: object) -> None:
+        # sounddevice blocks its thread until the sound ends.
+        assert self._loop is not None
+        seconds = len(data) / samplerate
+        asyncio.run_coroutine_threadsafe(self._sound(seconds), self._loop).result(5)
+
+    async def _sound(self, seconds: float) -> None:
         self.audio.replying.set()
         await self.audio.until(self.audio.now + seconds)
-        self.playing = False
-        self.ended_at = self.audio.now
+
+    async def play(self, wav: Path) -> None:
+        self._loop = asyncio.get_running_loop()
+        await Player.play(self, wav)
         await super().play(wav)
 
 
@@ -605,11 +631,9 @@ async def test_a_name_said_while_the_first_request_is_still_switching_is_not_dro
 ) -> None:
     # "Octavia, turn on the living room." ends at 3.0 s; "Octavia, turn off the
     # kitchen." is said at 4.2-5.9 s, while the first is still switching (to
-    # 6.0 s). Its reply then plays, and the wake detector's quiet time after a
-    # reply counts in the clip's time.
+    # 6.0 s).
     audio = PacedClip("two_requests")
-    monkeypatch.setattr("octavia.wake.monotonic", audio)
-    player = PacedPlayer(audio)
+    player = PacedPlayer(audio, monkeypatch)
     lights = SlowLights(
         states(living_room="off", kitchen="on"), audio=audio, done_at=6.0
     )
@@ -774,23 +798,24 @@ async def test_the_wake_threshold_comes_from_the_config(config: Config) -> None:
     assert speech.sent == []
 
 
-async def test_open_question_ac20_a_name_said_while_a_reply_plays_is_ignored_as_the_state_diagram_says(
+async def test_a_name_said_while_a_reply_plays_is_done_after_it(
     config: Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The spec's states: the wake detector ignores audio while Replying and for
-    # 300 ms after, so Octavia's own voice can't wake her. AC-20 also speaks of a
-    # request made "while replying"; the owner has not yet said which wins. Here
-    # the first reply starts at 4.3 s and the second "Octavia" (detector hits at
-    # 4.72-4.8 s) falls in it, so the kitchen request is not heard.
+    # The first reply starts at 4.3 s and the second "Octavia" (detector hits at
+    # 4.72-4.8 s) falls in it: the detector keeps listening while Octavia
+    # replies (AC-20; owner, 2026-12-13).
     audio = PacedClip("two_requests", reply_at=4.3)
-    monkeypatch.setattr("octavia.wake.monotonic", audio)
     speech = FakeSpeechToText("two_requests", "ok")
     outside = FakeOutside(
-        PacedPlayer(audio), FakeLights(states(living_room="off", kitchen="on"))
+        PacedPlayer(audio, monkeypatch),
+        FakeLights(states(living_room="off", kitchen="on")),
     )
 
     await run_once(config, audio, speech, outside)
 
-    assert outside.lights.states == states(living_room="on", kitchen="on")
-    assert outside.player.played == ["success"]
-    assert speech.sent == ["Octavia, turn on the living room."]
+    assert outside.lights.states == states(living_room="on", kitchen="off")
+    assert outside.player.played == ["success", "success"]
+    assert speech.sent == [
+        "Octavia, turn on the living room.",
+        "Octavia, turn off the kitchen.",
+    ]

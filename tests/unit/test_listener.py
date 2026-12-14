@@ -568,25 +568,13 @@ async def test_the_request_after_a_name_is_taken_while_the_loop_keeps_listening(
 
 
 @pytest.mark.anyio
-async def test_a_request_with_the_name_in_it_after_a_bare_name_is_handled_once(
-    clock: FakeClock,
-) -> None:
-    # "Octavia." at 10-12, then "Octavia, turn on the living room" at 43-61,
-    # which the loop hears as its own utterance (hit at 47). The bare name does
-    # not take it too, or the request would be done twice.
-    speech = spans(range(10, 13), range(43, 62))
-    heard, _ = stream(100, speech, [12, 47], clock)
-    first = await anext(heard)
-    rest = await collect(heard)
-
-    assert await heard.follow_up(first) is None
-    assert [numbers(u.audio) for u in rest] == [list(range(43, 62))]
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("speech", "hits"),
     [
+        # "Octavia, turn on the living room" at 43-61, with the name in it (hit
+        # at 47): the loop also gives it as its own utterance, which the handler
+        # skips because this follow-up took its audio.
+        (spans(range(10, 13), range(43, 62)), [12, 47]),
         # As above, then two more names, all heard before the handler asks.
         (
             spans(range(10, 13), range(43, 62), range(85, 93), range(105, 113)),
@@ -594,18 +582,28 @@ async def test_a_request_with_the_name_in_it_after_a_bare_name_is_handled_once(
         ),
         # A false wake on a sound that is no speech comes between the two.
         (spans(range(10, 13), range(43, 62)), [12, 25, 47]),
+        # No name in the request, but the detector fires on it (hit at 50).
+        (spans(range(10, 13), range(43, 62)), [12, 50]),
     ],
-    ids=["two_names_after", "false_wake_between"],
+    ids=[
+        "name_in_request",
+        "two_names_after",
+        "false_wake_between",
+        "false_hit_in_request",
+    ],
 )
-async def test_a_request_with_the_name_in_it_is_done_once_though_more_names_came_since(
+async def test_the_request_after_a_bare_name_is_taken_whatever_the_loop_also_heard(
     clock: FakeClock, speech: set[int], hits: list[int]
 ) -> None:
     heard, _ = stream(140, speech, hits, clock)
     first = await anext(heard)
     rest = await collect(heard)
 
+    joined = await heard.follow_up(first)
+
     assert len(rest) == len(hits) - 1
-    assert await heard.follow_up(first) is None
+    assert joined is not None
+    assert numbers(joined.audio) == [10, 11, 12, *range(43, 62)]
 
 
 @pytest.mark.anyio

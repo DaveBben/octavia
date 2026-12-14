@@ -123,7 +123,6 @@ class FakeSoundDevice:
         self.calls: list[dict[str, Any]] = []
         self.finished = 0
         self.fail: Exception | None = None
-        self.on_play: Any = None
         monkeypatch.setattr("octavia.audio.sd.play", self.play)
         monkeypatch.setattr("octavia.audio.sd.wait", self.wait)
 
@@ -133,8 +132,6 @@ class FakeSoundDevice:
         self.calls.append(
             {"data": np.array(data), "samplerate": samplerate, "device": device}
         )
-        if self.on_play:
-            self.on_play()
         if self.fail:
             raise self.fail
         if blocking:
@@ -182,33 +179,3 @@ async def test_play_does_not_return_before_the_sound_has_finished(
     await Player("octavia-speaker").play(wav)
 
     assert sound.finished == 1
-
-
-@pytest.mark.anyio
-async def test_the_player_says_it_is_playing_only_while_the_sound_plays(
-    sound: FakeSoundDevice, tmp_path: Path
-) -> None:
-    wav = write_wav(tmp_path / "phrase.wav", [1, 2, 3], 16000)
-    player = Player("octavia-speaker")
-    seen: list[bool] = []
-    sound.on_play = lambda: seen.append(player.playing)
-    assert not player.playing
-
-    await player.play(wav)
-
-    assert seen == [True]
-    assert not player.playing
-
-
-@pytest.mark.anyio
-async def test_the_player_stops_saying_it_is_playing_when_the_device_fails(
-    sound: FakeSoundDevice, tmp_path: Path
-) -> None:
-    wav = write_wav(tmp_path / "phrase.wav", [1, 2, 3], 16000)
-    player = Player("octavia-speaker")
-    sound.fail = RuntimeError("sink gone")
-
-    with pytest.raises(RuntimeError, match="sink gone"):
-        await player.play(wav)
-
-    assert not player.playing

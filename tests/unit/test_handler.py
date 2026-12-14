@@ -985,6 +985,55 @@ async def test_a_reply_that_fails_to_play_is_logged_and_the_next_request_is_hand
     assert [e.outcome for e in w.log.entries] == ["SUCCESS", "ALREADY_OFF"]
 
 
+def heard_at(n: int, detected_at: float, ended_at: float) -> Utterance:
+    return Utterance(np.full(1_600, n, dtype=np.int16), detected_at, ended_at)
+
+
+@pytest.mark.anyio
+async def test_a_queued_utterance_whose_audio_a_follow_up_took_is_skipped() -> None:
+    # "Octavia." (to 10.6 s), a pause, then "Octavia, turn on the living room"
+    # (to 13.0 s): the bare name's follow-up takes the request, and the loop also
+    # queued it as its own utterance, ending at the same frame. Then, later, a
+    # second request of its own.
+    name = heard_at(1, 10.0, 10.6)
+    joined = heard_at(2, 10.0, 13.0)
+    its_own = heard_at(3, 11.8, 13.0)
+    later = heard_at(4, 15.0, 16.2)
+    w = world(
+        [
+            "Octavia.",
+            "Octavia. Octavia, turn on the living room",
+            "Octavia, turn off the kitchen",
+        ],
+        follow_up=joined,
+        states=with_on(*KITCHEN),
+    )
+    queue: asyncio.Queue[Utterance] = asyncio.Queue()
+    for utt in (name, its_own, later):
+        queue.put_nowait(utt)
+    runner = asyncio.create_task(w.handler.run(queue))
+    drained = asyncio.create_task(queue.join())
+    try:
+        done, _ = await asyncio.wait({drained}, timeout=2)
+        assert drained in done, "queue.join() never returned"
+    finally:
+        drained.cancel()
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+    # Its own copy is never transcribed: one request, one reply.
+    assert [id(audio) for audio in w.transcriber.heard] == [
+        id(name.audio),
+        id(joined.audio),
+        id(later.audio),
+    ]
+    assert w.said() == ["success.wav", "success.wav"]
+    assert [e.transcript for e in w.log.entries] == [
+        "Octavia. Octavia, turn on the living room",
+        "Octavia, turn off the kitchen",
+    ]
+
+
 @pytest.mark.anyio
 async def test_the_queue_counts_each_request_done_once_handled_even_a_failed_one() -> (
     None

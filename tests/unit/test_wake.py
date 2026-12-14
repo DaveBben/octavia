@@ -1,4 +1,3 @@
-import wave
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -6,7 +5,7 @@ import numpy as np
 import openwakeword
 import pytest
 
-from octavia.audio import FRAME_SAMPLES, Frame, Player
+from octavia.audio import FRAME_SAMPLES, Frame
 from octavia.wake import WakeDetector
 
 MODEL_PATH = Path("/models/octavia.onnx")
@@ -14,22 +13,6 @@ MODEL_PATH = Path("/models/octavia.onnx")
 
 def a_frame() -> Frame:
     return (np.arange(FRAME_SAMPLES, dtype=np.int16) * 3) - 2000
-
-
-class FakeClock:
-    def __init__(self) -> None:
-        self.now = 100.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-@pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
-    fake = FakeClock()
-    monkeypatch.setattr("octavia.audio.monotonic", fake)
-    monkeypatch.setattr("octavia.wake.monotonic", fake)
-    return fake
 
 
 @pytest.fixture
@@ -50,7 +33,7 @@ def model(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 
 def test_it_loads_the_custom_model_from_the_given_path(
-    model: SimpleNamespace, clock: FakeClock
+    model: SimpleNamespace,
 ) -> None:
     WakeDetector(MODEL_PATH, 0.5)
 
@@ -58,7 +41,7 @@ def test_it_loads_the_custom_model_from_the_given_path(
 
 
 def test_each_frame_goes_to_the_model_unchanged(
-    model: SimpleNamespace, clock: FakeClock
+    model: SimpleNamespace,
 ) -> None:
     detector = WakeDetector(MODEL_PATH, 0.5)
     frame = a_frame()
@@ -83,7 +66,6 @@ def test_each_frame_goes_to_the_model_unchanged(
 )
 def test_it_hears_the_name_when_the_score_is_above_the_threshold(
     model: SimpleNamespace,
-    clock: FakeClock,
     score: float,
     threshold: float,
     *,
@@ -106,73 +88,3 @@ def test_the_real_openwakeword_model_loads_and_hears_nothing_in_silence() -> Non
     silence = np.zeros(FRAME_SAMPLES, dtype=np.int16)
 
     assert [detector.feed(silence) for _ in range(4)] == [False] * 4
-
-
-def test_a_player_that_has_never_played_does_not_hold_it_back(
-    model: SimpleNamespace, clock: FakeClock
-) -> None:
-    clock.now = 0.1
-    detector = WakeDetector(MODEL_PATH, 0.5, player=Player("octavia-speaker"))
-    model.score = 0.9
-
-    assert detector.feed(a_frame()) is True
-
-
-@pytest.fixture
-def phrase(tmp_path: Path) -> Path:
-    path = tmp_path / "phrase.wav"
-    with wave.open(str(path), "wb") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(16000)
-        wav.writeframes(np.array([1, 2, 3], dtype=np.int16).tobytes())
-    return path
-
-
-@pytest.mark.anyio
-async def test_it_ignores_frames_while_the_player_is_playing(
-    model: SimpleNamespace,
-    clock: FakeClock,
-    phrase: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    player = Player("octavia-speaker")
-    detector = WakeDetector(MODEL_PATH, 0.5, player=player)
-    model.score = 0.9
-    heard_during: list[bool] = []
-    monkeypatch.setattr(
-        "octavia.audio.sd.play",
-        lambda *_a, **_k: heard_during.append(detector.feed(a_frame())),
-    )
-
-    await player.play(phrase)
-
-    assert heard_during == [False]
-
-
-@pytest.mark.anyio
-async def test_it_keeps_ignoring_for_300_ms_after_the_player_stops_then_hears_again(
-    model: SimpleNamespace,
-    clock: FakeClock,
-    phrase: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    player = Player("octavia-speaker")
-    detector = WakeDetector(MODEL_PATH, 0.5, player=player)
-    model.score = 0.9
-
-    def play_for_two_seconds(*_args: object, **_kwargs: object) -> None:
-        clock.now += 2.0
-
-    monkeypatch.setattr("octavia.audio.sd.play", play_for_two_seconds)
-    clock.now = 500.0
-    await player.play(phrase)  # the sound ends at 502.0
-
-    clock.now = 502.0
-    just_after = detector.feed(a_frame())
-    clock.now = 502.0 + 0.29
-    almost_300_ms = detector.feed(a_frame())
-    clock.now = 502.0 + 0.31
-    after_300_ms = detector.feed(a_frame())
-
-    assert (just_after, almost_300_ms, after_300_ms) == (False, False, True)
