@@ -74,8 +74,6 @@ class Utterances:
         self._count = 0  # frames read so far
         self._cut_at = 0  # the frame count at which the current utterance is cut
         self._tails: deque[_Tail] = deque(maxlen=_TAILS)
-        # The frames each recent utterance was woken on.
-        self._names: deque[_Slot] = deque(maxlen=_TAILS * 4)
         self._read_more = asyncio.Condition()
         self._ended = False
 
@@ -88,7 +86,6 @@ class Utterances:
             slot, woke = read
             self._ring.append(slot)
             if woke:
-                self._names.append(slot)
                 heard = _from_speech_start(list(self._ring))
                 self._ring.clear()
                 self._cut_at = self._count + _MAX_FRAMES
@@ -122,10 +119,6 @@ class Utterances:
         ):
             heard.append(slot)
             quiet = 0 if slot.speech else quiet + 1
-        if any(s is name for s in heard for name in self._names):
-            return (
-                None  # it has the name in it, so the loop gave it as its own utterance
-            )
         more = _cut(heard, utterance.detected_at)
         audio = np.concatenate([utterance.audio, more.audio])
         return Utterance(audio, utterance.detected_at, more.ended_at)

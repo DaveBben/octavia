@@ -122,13 +122,16 @@ class Handler:
     clock: Callable[[], float] = field(default=time.monotonic)  # the listener's clock
     wall: Callable[[], datetime] = field(default=_now)
     _ended_at: float = field(init=False, default=0.0)  # the last word of this request
+    # The last word a follow-up took: a name heard up to then is in a done request.
+    _taken_until: float = field(init=False, default=float("-inf"))
 
     async def run(self, queue: asyncio.Queue[Utterance]) -> None:
         """Handle the utterances in the queue, one at a time, for ever (AC-20)."""
         while True:
             utt = await queue.get()
             try:
-                await self.handle(utt)
+                if utt.detected_at > self._taken_until:
+                    await self.handle(utt)
             except Exception:
                 # Only the request in flight is lost, never the ones after it.
                 logger.exception("the request failed")
@@ -177,6 +180,7 @@ class Handler:
                 more = await self.follow_up(utt)
                 if more is None:
                     return Phrase.DIDNT_CATCH
+                self._taken_until = more.ended_at
                 self._heard(more, entry)
                 transcript = await self._timed(
                     entry, "stt", self.transcriber.transcribe(more.audio)
