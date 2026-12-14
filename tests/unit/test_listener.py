@@ -917,3 +917,25 @@ def test_the_real_silero_model_hears_silence_as_not_speech() -> None:
     assert [vad(np.zeros(FRAME_SAMPLES, dtype=np.int16)) for _ in range(6)] == [
         False
     ] * 6
+
+
+@pytest.mark.anyio
+async def test_the_pre_roll_reaching_back_over_a_short_reply_keeps_none_of_its_tail(
+    clock: FakeClock,
+) -> None:
+    # Talk on 3-9, a short reply over 10-11, its tail on 12-15 (0.04-0.28 s after
+    # it, inside 300 ms) and talk again from 16 (0.36 s) to the name at 39. The
+    # tail is quiet and too short to end the talk: only marking it echo cuts it.
+    player = Player("octavia-speaker")
+    replying = {10, 11}
+    heard = utterances(
+        ReplyingAudio(60, clock, player, replying),
+        FakeWake([39]),
+        vad=vad_for(spans(range(3, 10)) | spans(range(16, 40)) | replying),
+        player=player,
+        echo_tail_ms=300,
+    )
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [list(range(16, 40))]
