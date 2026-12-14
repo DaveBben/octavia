@@ -584,15 +584,27 @@ async def test_a_request_with_the_name_in_it_after_a_bare_name_is_handled_once(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("speech", "hits"),
+    [
+        # As above, then two more names, all heard before the handler asks.
+        (
+            spans(range(10, 13), range(43, 62), range(85, 93), range(105, 113)),
+            [12, 47, 90, 110],
+        ),
+        # A false wake on a sound that is no speech comes between the two.
+        (spans(range(10, 13), range(43, 62)), [12, 25, 47]),
+    ],
+    ids=["two_names_after", "false_wake_between"],
+)
 async def test_a_request_with_the_name_in_it_is_done_once_though_more_names_came_since(
-    clock: FakeClock,
+    clock: FakeClock, speech: set[int], hits: list[int]
 ) -> None:
-    # As above, then a third name at 85-92, all heard before the handler asks.
-    speech = spans(range(10, 13), range(43, 62), range(85, 93))
-    heard, _ = stream(120, speech, [12, 47, 90], clock)
+    heard, _ = stream(140, speech, hits, clock)
     first = await anext(heard)
-    await collect(heard)
+    rest = await collect(heard)
 
+    assert len(rest) == len(hits) - 1
     assert await heard.follow_up(first) is None
 
 
