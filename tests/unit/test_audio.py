@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import wave
 from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
@@ -238,7 +237,11 @@ async def test_the_player_records_when_its_sound_ended(
     player = Player("octavia-speaker")
     assert player.ended_at == float("-inf")
 
-    with contextlib.suppress(RuntimeError):
-        await player.play(write_wav(tmp_path / "phrase.wav", [1, 2, 3], 16000))
+    wav = write_wav(tmp_path / "phrase.wav", [1, 2, 3], 16000)
+    if fails:
+        with pytest.raises(RuntimeError, match="sink gone"):
+            await player.play(wav)
+    else:
+        await player.play(wav)
 
     assert player.ended_at == 41.5
