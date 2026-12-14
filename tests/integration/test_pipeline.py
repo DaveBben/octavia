@@ -23,6 +23,7 @@ from typing import Any, Literal, Protocol
 import httpx
 import numpy as np
 import pytest
+import torch
 from openwakeword.model import Model
 from silero_vad import load_silero_vad
 from websockets.asyncio.server import ServerConnection, serve
@@ -77,6 +78,7 @@ def restore(obj: object, snap: Snapshot) -> None:
 
 
 class Vad(Protocol):
+    def __call__(self, chunk: torch.Tensor, sr: int) -> torch.Tensor: ...
     def reset_states(self) -> None: ...
 
 
@@ -97,7 +99,11 @@ def loaded() -> Loaded:
 
 
 @pytest.fixture(autouse=True)
-def shared_models(loaded: Loaded, monkeypatch: pytest.MonkeyPatch) -> None:
+def shared_models(
+    loaded: Loaded, monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., Vad]:
+    """Returns the VAD loader the listener now calls."""
+
     def wake_model(wakeword_model_paths: list[str], **kwargs: Any) -> Model:
         if wakeword_model_paths != [str(WAKE_MODEL)]:
             return Model(wakeword_model_paths=wakeword_model_paths, **kwargs)
@@ -111,6 +117,7 @@ def shared_models(loaded: Loaded, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("octavia.wake.Model", wake_model)
     monkeypatch.setattr("octavia.listener.load_silero_vad", vad_model)
+    return vad_model
 
 
 def wake_scores(model: Model, clip: Frame) -> list[float]:
@@ -140,6 +147,33 @@ def test_a_shared_wake_model_hears_a_clip_as_a_freshly_loaded_one_does(
     WakeDetector(WAKE_MODEL, 0.5)  # as the next test does
 
     assert wake_scores(loaded.wake, read_clip("turn_on")) == freshly_loaded_scores
+
+
+def vad_scores(vad: Vad, clip: Frame) -> list[float]:
+    chunk = 512  # Silero scores exactly this many samples at 16 kHz
+    return [
+        vad(
+            torch.from_numpy(clip[i : i + chunk].astype(np.float32) / 32768), 16_000
+        ).item()
+        for i in range(0, len(clip) - chunk + 1, chunk)
+    ]
+
+
+@pytest.fixture
+def freshly_loaded_vad_scores() -> list[float]:
+    """turn_on's speech scores from a VAD loaded for this test alone, in setup."""
+    return vad_scores(load_silero_vad(onnx=True), read_clip("turn_on"))
+
+
+def test_a_shared_vad_hears_a_clip_as_a_freshly_loaded_one_does(
+    shared_models: Callable[..., Vad], freshly_loaded_vad_scores: list[float]
+) -> None:
+    vad = shared_models(onnx=True)
+    vad_scores(vad, read_clip("turn_off")[: 20 * FRAME_SAMPLES])
+
+    vad = shared_models(onnx=True)  # as the next test does
+
+    assert vad_scores(vad, read_clip("turn_on")) == freshly_loaded_vad_scores
 
 
 ROOT = Path(__file__).resolve().parents[2]
