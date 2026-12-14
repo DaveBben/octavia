@@ -50,10 +50,14 @@ def test_it_wakes_on_the_name_mid_sentence_while_it_is_spoken(
     assert speech_starts <= wakes[0] <= speech_ends
 
 
+# already passing: the old model passes it too; it guards against a detector that
+# wakes on any speech, which fails it.
 @pytest.mark.filterwarnings("ignore:Specified provider:UserWarning")
 def test_speech_without_the_name_does_not_wake_it() -> None:
-    # "Octavia." then, from sample 48814 (P7's clips.json), "Turn on the living room."
+    # "Octavia." from sample 17127, then from 48814 "Turn on the living room."
+    # (P7's clips.json).
     wakes = samples_where_it_wakes("name_then_pause")
 
     assert wakes, "no wake on the name"
+    assert wakes[0] >= 17127
     assert [start for start in wakes if start >= 48814] == []
