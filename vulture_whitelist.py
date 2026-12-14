@@ -11,3 +11,4 @@ _.longrepr  # unused attribute (tests/conftest.py)
 entity_id  # Light.entity_id is read by rules.py and the handler (later parts)
 unresponsive  # SwitchResult.unresponsive is read by the handler (a later part)
 pytestmark  # pytest reads it from the test module
+_.__call__  # the Vad protocol's call: Silero's model is called (tests/integration/test_pipeline.py)
