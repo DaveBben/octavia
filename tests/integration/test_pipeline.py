@@ -591,12 +591,11 @@ class PacedPlayer(FakePlayer):
     def __init__(self, audio: PacedClip, monkeypatch: pytest.MonkeyPatch) -> None:
         super().__init__()
         self.audio = audio
-        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop = asyncio.get_running_loop()  # made in the test, on its loop
         monkeypatch.setattr("octavia.audio.sd.play", self._device_play)
 
     def _device_play(self, data: Frame, samplerate: int, **_kwargs: object) -> None:
         # sounddevice blocks its thread until the sound ends.
-        assert self._loop is not None
         seconds = len(data) / samplerate
         asyncio.run_coroutine_threadsafe(self._sound(seconds), self._loop).result(5)
 
@@ -605,7 +604,6 @@ class PacedPlayer(FakePlayer):
         await self.audio.until(self.audio.now + seconds)
 
     async def play(self, wav: Path) -> None:
-        self._loop = asyncio.get_running_loop()
         await Player.play(self, wav)
         await super().play(wav)
 
