@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import wave
 from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
@@ -213,3 +214,31 @@ async def test_the_player_stops_saying_it_is_playing_when_the_device_fails(
         await player.play(wav)
 
     assert not player.playing
+
+
+# already passing: written after the code; fails if the player forgets when it ended.
+@pytest.mark.anyio
+@pytest.mark.parametrize("fails", [False, True], ids=["played", "device_failed"])
+async def test_the_player_records_when_its_sound_ended(
+    sound: FakeSoundDevice,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fails: bool,
+) -> None:
+    # The sound plays from 40.0 to 41.5 s on a clock the test controls.
+    clock = [40.0]
+
+    def play_for_1_5_s() -> None:
+        clock[0] += 1.5
+
+    monkeypatch.setattr("octavia.audio.monotonic", lambda: clock[0])
+    sound.on_play = play_for_1_5_s
+    sound.fail = RuntimeError("sink gone") if fails else None
+    player = Player("octavia-speaker")
+    assert player.ended_at == float("-inf")
+
+    with contextlib.suppress(RuntimeError):
+        await player.play(write_wav(tmp_path / "phrase.wav", [1, 2, 3], 16000))
+
+    assert player.ended_at == 41.5
