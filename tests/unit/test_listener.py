@@ -382,6 +382,8 @@ async def test_it_says_when_the_name_was_heard_and_when_the_speech_ended(
     assert found[0].ended_at == pytest.approx(START + 30 * FRAME_S)
 
 
+# already passing: replaces a clip guard the retrained model broke; an end
+# stretched to the hit fails it.
 @pytest.mark.anyio
 async def test_a_name_heard_after_the_last_word_ends_the_utterance_before_it_was_heard(
     clock: FakeClock,
@@ -943,6 +945,7 @@ def test_the_real_silero_model_hears_silence_as_not_speech() -> None:
     ] * 6
 
 
+# already passing: written after the code; a strict < at the echo tail fails it.
 @pytest.mark.anyio
 async def test_a_frame_read_exactly_echo_tail_ms_after_a_reply_is_echo(
     clock: FakeClock,
