@@ -158,9 +158,15 @@ SttMode = Literal["ok", "error", "stall", "down"]
 class FakeSpeechToText:
     """The AI server's realtime endpoint: the text of each part of `clip` the audio holds whole."""
 
-    def __init__(self, clip: str, mode: SttMode) -> None:
+    def __init__(
+        self, clip: str, mode: SttMode, *, said: dict[int, str] | None = None
+    ) -> None:
         self.clip = read_clip(clip).tobytes()
-        self.parts = PARTS[clip]
+        # `said` gives other words for some parts, by their place in the clip.
+        self.parts = [
+            part | {"text": (said or {}).get(n, part["text"])}
+            for n, part in enumerate(PARTS[clip])
+        ]
         self.mode = mode
         self.sent: list[str] = []
 
@@ -528,17 +534,22 @@ class PacedClip(ClipAudio):
     """A clip whose clock is its own time, 80 ms a frame: what is said while
     Octavia switches or replies arrives as she does it, as in the room."""
 
-    def __init__(self, clip: str) -> None:
+    def __init__(self, clip: str, reply_at: float | None = None) -> None:
         super().__init__(clip)
         self.now = 0.0
         self.ended = False
         self._tick = asyncio.Condition()
+        # When set, the room's audio reaches `reply_at` s only once a reply plays.
+        self.reply_at = reply_at
+        self.replying = asyncio.Event()
 
     def __call__(self) -> float:
         return self.now
 
     async def frames(self) -> AsyncIterator[Frame]:
         async for frame in super().frames():
+            if self.reply_at is not None and self.now >= self.reply_at:
+                await self.replying.wait()
             async with self._tick:
                 self.now += 0.08
                 self._tick.notify_all()
@@ -564,6 +575,7 @@ class PacedPlayer(FakePlayer):
         with wave.open(str(wav), "rb") as file:
             seconds = file.getnframes() / file.getframerate()
         self.playing = True
+        self.audio.replying.set()
         await self.audio.until(self.audio.now + seconds)
         self.playing = False
         self.ended_at = self.audio.now
@@ -695,3 +707,88 @@ async def test_cancelled_from_outside_it_passes_the_cancel_on_and_closes_home_as
 
     assert isinstance(results[0], asyncio.CancelledError)
     assert lights.closed
+
+
+async def run_once(
+    config: Config, audio: ClipAudio, speech: FakeSpeechToText, outside: "FakeOutside"
+) -> None:
+    """`run` over `audio` to its end, with speech to text on localhost."""
+    interpreter = Interpreter(
+        LLM_URL, config.model, transport=httpx.MockTransport(FakeModel("ok").handle)
+    )
+    async with serve(speech.handle, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        try:
+            async with asyncio.timeout(5):
+                await run(
+                    config,
+                    Outside(
+                        audio,
+                        outside.player,
+                        Transcriber(f"ws://127.0.0.1:{port}/"),
+                        interpreter,
+                        outside.lights,
+                    ),
+                )
+        finally:
+            await interpreter.aclose()
+
+
+@dataclass
+class FakeOutside:
+    player: FakePlayer
+    lights: FakeLights
+
+
+async def test_the_lights_with_no_room_named_are_the_speakers_room_from_the_config(
+    config: Config,
+) -> None:
+    # The speaker is in the kitchen in this config, not the repository's living room.
+    kitchen = dataclasses.replace(config, speaker_area_id="kitchen")
+    speech = FakeSpeechToText(
+        "turn_off", "ok", said={0: "Octavia, turn off the lights in here."}
+    )
+    outside = FakeOutside(
+        FakePlayer(), FakeLights(states(living_room="on", kitchen="on"))
+    )
+
+    await run_once(kitchen, ClipAudio("turn_off"), speech, outside)
+
+    assert outside.lights.states == states(living_room="on", kitchen="off")
+    assert outside.player.played == ["success"]
+
+
+async def test_the_wake_threshold_comes_from_the_config(config: Config) -> None:
+    # The clip scores about 0.94; at 0.99 nothing wakes.
+    strict = dataclasses.replace(config, wake_threshold=0.99)
+    speech = FakeSpeechToText("turn_on", "ok")
+    outside = FakeOutside(
+        FakePlayer(), FakeLights(states(living_room="off", kitchen="off"))
+    )
+
+    await run_once(strict, ClipAudio("turn_on"), speech, outside)
+
+    assert outside.lights.states == states(living_room="off", kitchen="off")
+    assert speech.sent == []
+
+
+async def test_open_question_ac20_a_name_said_while_a_reply_plays_is_ignored_as_the_state_diagram_says(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The spec's states: the wake detector ignores audio while Replying and for
+    # 300 ms after, so Octavia's own voice can't wake her. AC-20 also speaks of a
+    # request made "while replying"; the owner has not yet said which wins. Here
+    # the first reply starts at 4.3 s and the second "Octavia" (detector hits at
+    # 4.72-4.8 s) falls in it, so the kitchen request is not heard.
+    audio = PacedClip("two_requests", reply_at=4.3)
+    monkeypatch.setattr("octavia.wake.monotonic", audio)
+    speech = FakeSpeechToText("two_requests", "ok")
+    outside = FakeOutside(
+        PacedPlayer(audio), FakeLights(states(living_room="off", kitchen="on"))
+    )
+
+    await run_once(config, audio, speech, outside)
+
+    assert outside.lights.states == states(living_room="on", kitchen="on")
+    assert outside.player.played == ["success"]
+    assert speech.sent == ["Octavia, turn on the living room."]

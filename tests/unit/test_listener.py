@@ -535,6 +535,16 @@ class LiveAudio(FakeAudio):
             yield audio
 
 
+class QuietRoom(LiveAudio):
+    """LiveAudio whose mic then stays open with nothing more to hear, as a live one does."""
+
+    async def frames(self) -> AsyncIterator[Frame]:
+        async for audio in super().frames():
+            yield audio
+        await asyncio.Event().wait()
+        yield frame(-1)  # never reached: makes this an async generator
+
+
 @pytest.mark.anyio
 async def test_the_request_after_a_name_is_taken_while_the_loop_keeps_listening(
     clock: FakeClock,
@@ -555,6 +565,94 @@ async def test_the_request_after_a_name_is_taken_while_the_loop_keeps_listening(
     assert numbers(joined.audio) == [10, 11, 12, *range(43, 51)]
     assert [numbers(u.audio) for u in rest] == [list(range(70, 81))]
     assert wake.fed == list(range(100))
+
+
+@pytest.mark.anyio
+async def test_a_request_with_the_name_in_it_after_a_bare_name_is_handled_once(
+    clock: FakeClock,
+) -> None:
+    # "Octavia." at 10-12, then "Octavia, turn on the living room" at 43-61,
+    # which the loop hears as its own utterance (hit at 47). The bare name does
+    # not take it too, or the request would be done twice.
+    speech = spans(range(10, 13), range(43, 62))
+    heard, _ = stream(100, speech, [12, 47], clock)
+    first = await anext(heard)
+    rest = await collect(heard)
+
+    assert await heard.follow_up(first) is None
+    assert [numbers(u.audio) for u in rest] == [list(range(43, 62))]
+
+
+@pytest.mark.anyio
+async def test_a_follow_up_still_waiting_when_its_frames_are_no_longer_kept_gives_none(
+    clock: FakeClock,
+) -> None:
+    # A bare name, then 4 more detector hits on sounds the VAD calls no speech:
+    # the bare name's frames are let go while its follow-up waits for speech.
+    heard = utterances(
+        QuietRoom(100, clock),
+        FakeWake([12, 22, 30, 38, 46]),
+        vad=vad_for(spans(range(10, 13))),
+    )
+    first = await anext(heard)
+    reading = asyncio.create_task(collect(heard))
+    waiting = asyncio.create_task(heard.follow_up(first))
+
+    done, _ = await asyncio.wait({waiting}, timeout=2)
+    waiting.cancel()
+    reading.cancel()
+    await asyncio.gather(waiting, reading, return_exceptions=True)
+
+    assert waiting in done, "follow_up never returned"
+    assert waiting.result() is None
+
+
+@pytest.mark.anyio
+async def test_a_bare_name_gets_its_request_though_the_loop_has_heard_another_name_since(
+    clock: FakeClock,
+) -> None:
+    # The name at 10-12, its request at 30-35, then a sound the detector takes
+    # for a name at 60, all before the handler asks for the request.
+    heard, _ = stream(100, spans(range(10, 13), range(30, 36)), [12, 60], clock)
+    first = await anext(heard)
+    await anext(heard)
+
+    joined = await heard.follow_up(first)
+
+    assert joined is not None
+    assert numbers(joined.audio) == [10, 11, 12, *range(30, 36)]
+
+
+@pytest.mark.anyio
+async def test_a_pause_of_6_frames_inside_the_request_after_a_name_keeps_it_going(
+    clock: FakeClock,
+) -> None:
+    # The request at 43-50, 6 quiet frames (51-56), more of it at 57-60.
+    speech = spans(range(10, 13), range(43, 51), range(57, 61))
+    heard, _ = stream(100, speech, [12], clock)
+    first = await anext(heard)
+    await collect(heard)
+
+    joined = await heard.follow_up(first)
+
+    assert joined is not None
+    assert numbers(joined.audio) == [10, 11, 12, *range(43, 61)]
+
+
+@pytest.mark.anyio
+async def test_a_request_that_begins_on_the_first_frame_after_the_name_ends_is_kept_whole(
+    clock: FakeClock,
+) -> None:
+    # The name's utterance ends with its 7 quiet frames, 13-19; the request
+    # begins straight after, at 20.
+    heard, _ = stream(60, spans(range(10, 13), range(20, 28)), [12], clock)
+    first = await anext(heard)
+    await collect(heard)
+
+    joined = await heard.follow_up(first)
+
+    assert joined is not None
+    assert numbers(joined.audio) == [10, 11, 12, *range(20, 28)]
 
 
 class FakeSilero:

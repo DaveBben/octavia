@@ -1,6 +1,7 @@
 """Tests for octavia."""
 
 import asyncio
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -87,3 +88,85 @@ def test_main_with_no_argument_reads_octavia_toml_in_the_working_folder(
 
     assert main([]) == 0
     assert [config.ha_url for config in seen] == ["ws://other.test:8123/api/websocket"]
+
+
+@pytest.mark.usefixtures("restore_root_logging")
+def test_main_reads_the_config_path_from_the_command_line(
+    seen: list[Config], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = a_config_file(tmp_path, "ws://argv.test:8123/api/websocket")
+    monkeypatch.setattr("sys.argv", ["octavia", str(path)])
+
+    assert main() == 0
+    assert [config.ha_url for config in seen] == ["ws://argv.test:8123/api/websocket"]
+
+
+@dataclass
+class Built:
+    """One part main() built: what it was built from, and whether it was closed."""
+
+    kind: str
+    args: tuple[object, ...]
+    kwargs: dict[str, object]
+    closed: bool = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+        await asyncio.sleep(0)
+
+
+@pytest.mark.usefixtures("restore_root_logging")
+def test_main_builds_each_part_from_the_config_and_closes_the_model_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[Built] = []
+    handed: list[Outside] = []
+    for kind in ("AudioIn", "Player", "SpeechClient", "ModelClient", "HAClient"):
+
+        def build(*args: object, _kind: str = kind, **kwargs: object) -> Built:
+            built.append(Built(_kind, args, kwargs))
+            return built[-1]
+
+        monkeypatch.setattr(f"octavia.__main__.{kind}", build)
+
+    async def fake_run(config: Config, outside: Outside) -> None:
+        handed.append(outside)
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr("octavia.__main__.run", fake_run)
+    monkeypatch.setenv("OCTAVIA_HA_TOKEN", "a-token")
+    monkeypatch.setenv("LOG_JSON", "false")
+
+    assert main([str(a_config_file(tmp_path, "ws://ha.test:8123/api/websocket"))]) == 0
+
+    parts = {b.kind: b for b in built}
+    assert (parts["AudioIn"].args, parts["AudioIn"].kwargs) == (("octavia-mic",), {})
+    assert (parts["Player"].args, parts["Player"].kwargs) == (("octavia-speaker",), {})
+    assert (parts["SpeechClient"].args, parts["SpeechClient"].kwargs) == (
+        ("ws://ai-server.internal:8090/v1/audio/transcriptions/realtime",),
+        {},
+    )
+    assert (parts["ModelClient"].args, parts["ModelClient"].kwargs) == (
+        ("http://ai-server.internal:8080/v1", "qwen3-4b"),
+        {},
+    )
+    assert (parts["HAClient"].args, parts["HAClient"].kwargs) == (
+        ("ws://ha.test:8123/api/websocket", "a-token"),
+        {"switch_timeout_s": 3.0},
+    )
+    [outside] = handed
+    handed_parts: list[object] = [
+        outside.audio,
+        outside.player,
+        outside.transcriber,
+        outside.interpreter,
+        outside.ha,
+    ]
+    assert handed_parts == [
+        parts["AudioIn"],
+        parts["Player"],
+        parts["SpeechClient"],
+        parts["ModelClient"],
+        parts["HAClient"],
+    ]
+    assert parts["ModelClient"].closed
