@@ -48,3 +48,12 @@ def test_it_wakes_on_the_name_mid_sentence_while_it_is_spoken(
 
     assert wakes, f"no wake in {clip}"
     assert speech_starts <= wakes[0] <= speech_ends
+
+
+@pytest.mark.filterwarnings("ignore:Specified provider:UserWarning")
+def test_speech_without_the_name_does_not_wake_it() -> None:
+    # "Octavia." then, from sample 48814 (P7's clips.json), "Turn on the living room."
+    wakes = samples_where_it_wakes("name_then_pause")
+
+    assert wakes, "no wake on the name"
+    assert [start for start in wakes if start >= 48814] == []
