@@ -579,14 +579,18 @@ def replying_stream(
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("replying", "kept"),
-    [(range(15, 21), range(21, 40)), (range(25, 29), range(29, 40))],
-    ids=["reply_at_15_to_20", "reply_at_25_to_28"],
+    [
+        (spans(range(15, 21)), range(21, 40)),
+        (spans(range(25, 29)), range(29, 40)),
+        (spans(range(15, 18), range(25, 28)), range(28, 40)),
+    ],
+    ids=["reply_at_15_to_20", "reply_at_25_to_28", "two_replies"],
 )
 async def test_the_pre_roll_never_reaches_back_before_the_end_of_the_last_reply(
-    clock: FakeClock, replying: range, kept: range
+    clock: FakeClock, replying: set[int], kept: range
 ) -> None:
-    # Talk from frame 10 with the name last (39); a reply plays over part of it.
-    heard = replying_stream(60, spans(range(10, 40)), [39], set(replying), clock)
+    # Talk from frame 10 with the name last (39); replies play over part of it.
+    heard = replying_stream(60, spans(range(10, 40)), [39], replying, clock)
 
     found = await collect(heard)
 
@@ -632,8 +636,9 @@ async def test_a_hit_on_a_reply_with_nothing_said_after_it_gives_empty_audio(
     [
         (range(32, 35), [*range(10, 31)]),
         (range(20, 25), [*range(10, 20), *range(25, 41)]),
+        (range(13, 18), [*range(10, 13), *range(18, 41)]),
     ],
-    ids=["after_the_last_word", "in_the_middle"],
+    ids=["after_the_last_word", "in_the_middle", "on_the_frame_after_the_name"],
 )
 async def test_a_reply_after_the_name_is_left_out_and_what_came_before_it_kept(
     clock: FakeClock, replying: range, kept: list[int]

@@ -786,6 +786,11 @@ class PacedClip(ClipAudio):
         async with self._tick:
             await self._tick.wait_for(lambda: self.now >= at or self.ended)
 
+    async def heard_all_of_the_echo(self) -> None:
+        """Wait until the mic has heard the whole reply, or the clip ends."""
+        async with self._tick:
+            await self._tick.wait_for(lambda: not len(self.echo) or self.ended)
+
 
 class PacedPlayer(FakePlayer):
     """The real Player, its sound device playing each phrase for as long as its
@@ -809,7 +814,7 @@ class PacedPlayer(FakePlayer):
         start = self.audio.now
         self.audio.echo = echo
         self.audio.replying.set()
-        await self.audio.until(start + len(echo) / 16_000)
+        await self.audio.heard_all_of_the_echo()
         self.replies.append((start, self.audio.now))
 
     async def play(self, wav: Path) -> None:
@@ -1033,6 +1038,14 @@ async def test_a_name_said_over_a_reply_is_dropped_and_logged_as_rejected(
     assert outside.player.played == ["success"]
     assert speech.sent[0] == "Octavia, turn on the living room."
     assert reply_heard_by_stt(audio, speech) == []
+    # Nor any frame said before the reply: the second request from 4.16 s to it.
+    first, last = -(-66_619 // FRAME_SAMPLES), round(player.replies[0][0] / 0.08)
+    before_reply = [
+        audio.samples[n * FRAME_SAMPLES : (n + 1) * FRAME_SAMPLES].tobytes()
+        for n in range(first, last)
+    ]
+    assert len(before_reply) >= 3
+    assert [f for f in before_reply if any(f in sent for sent in speech.audio)] == []
     assert [
         (line["addressed"], line["transcript"], line["outcome"])
         for line in read_log(config.log_dir)
