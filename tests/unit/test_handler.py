@@ -1117,6 +1117,26 @@ async def test_a_follow_up_that_held_no_request_leaves_its_copy_to_be_done(
 
 
 @pytest.mark.anyio
+async def test_a_follow_up_that_held_a_request_the_model_failed_on_is_still_taken() -> (
+    None
+):
+    # already passing: written after the code; fails if taken only once the model answers.
+    # It held a request; only acting on it failed. Its copy is not done again.
+    request = "Octavia. Octavia, switch on the living room"
+    w = world(
+        ["Octavia.", request, "Octavia, switch on the living room"],
+        follow_up=heard_at(2, 10.0, 12.0),
+        model={request: ModelUnavailableError("crashed, or over 2 s")},
+    )
+
+    await run_queue(w, heard_at(1, 10.0, 10.6), heard_at(3, 11.5, 12.0))
+
+    assert len(w.transcriber.heard) == 2
+    assert w.said() == ["couldnt.wav"]
+    assert states_of(w, LIVING_ROOM) == ["off"] * 4
+
+
+@pytest.mark.anyio
 async def test_the_queue_counts_each_request_done_once_handled_even_a_failed_one() -> (
     None
 ):
