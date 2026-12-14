@@ -41,9 +41,9 @@ class Utterance:
 @dataclass(frozen=True)
 class _Slot:
     frame: Frame
-    speech: bool  # never while Octavia's reply plays
+    speech: bool  # never while a reply plays or within echo_tail_ms after it
     at: float
-    echo: bool = False  # read while Octavia's reply played: never kept (AC-20)
+    echo: bool = False  # read while a reply played or within echo_tail_ms after: never kept (AC-20)
 
 
 def default_vad() -> Vad:
@@ -160,7 +160,7 @@ class Utterances:
             hot = self._wake.feed(frame)
             woke = hot and self._quiet >= _SILENCE_FRAMES
             self._quiet = 0 if hot else self._quiet + 1
-            # The mic has no echo cancellation: what it hears over a reply is dropped.
+            # The mic has no echo cancellation: what it hears over a reply, and its late tail, is dropped.
             now = monotonic()
             player = self._player
             echo = player is not None and (
