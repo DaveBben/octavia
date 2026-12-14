@@ -1051,15 +1051,27 @@ async def run_queue(w: World, *utterances: Utterance) -> None:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("ended_at", "done"),
-    [(13.0, False), (13.08, True)],
-    ids=["ends_on_the_last_word_taken", "ends_a_frame_after"],
+    ("detected_at", "ended_at", "done"),
+    [
+        (13.08, 13.0, False),
+        (13.0, 13.5, False),
+        (12.5, 13.5, False),
+        (13.08, 13.08, True),
+    ],
+    ids=[
+        "name_after_the_last_word_ends_on_it",
+        "woken_on_the_last_word_runs_past_it",
+        "woken_inside_runs_past_the_cap",
+        "woken_and_ending_a_frame_after",
+    ],
 )
-async def test_decided_myself_a_copy_is_judged_by_where_its_audio_ends_not_its_wake(
-    ended_at: float, *, done: bool
+async def test_decided_myself_a_copy_whose_wake_or_end_falls_in_the_taken_audio_is_skipped(
+    detected_at: float, ended_at: float, *, done: bool
 ) -> None:
-    # "Turn on the living room, Octavia.": the name is heard on the frame after
-    # the last word (13.08 s), yet the loop's copy ends where the follow-up's did.
+    # The follow-up took audio up to 13.0 s. "Turn on the living room, Octavia."
+    # has its name heard on the frame after the last word, yet the loop's copy
+    # ends where the follow-up's did. A copy woken inside the taken audio can run
+    # on past it when the follow-up is cut at its 15 s cap, the copy later.
     joined = heard_at(2, 10.0, 13.0)
     w = world(
         [
@@ -1071,7 +1083,7 @@ async def test_decided_myself_a_copy_is_judged_by_where_its_audio_ends_not_its_w
         states=with_on(*KITCHEN),
     )
 
-    await run_queue(w, heard_at(1, 10.0, 10.6), heard_at(3, 13.08, ended_at))
+    await run_queue(w, heard_at(1, 10.0, 10.6), heard_at(3, detected_at, ended_at))
 
     assert len(w.transcriber.heard) == (3 if done else 2)
     assert states_of(w, KITCHEN) == (["off"] * 2 if done else ["on"] * 2)

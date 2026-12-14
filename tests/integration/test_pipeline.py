@@ -23,14 +23,16 @@ import numpy as np
 import pytest
 from websockets.asyncio.server import ServerConnection, serve
 
-from octavia.__main__ import Outside, run
+from octavia.__main__ import WAKE_MODEL, Outside, run
 from octavia.audio import FRAME_SAMPLES, AudioIn, Frame, Player
 from octavia.config import Config, load
 from octavia.exceptions import HAUnreachableError
 from octavia.ha import SwitchResult
 from octavia.intent import Interpreter
+from octavia.listener import utterances
 from octavia.registry import Area, Light, Registry
 from octavia.stt import Transcriber
+from octavia.wake import WakeDetector
 
 pytestmark = [
     pytest.mark.integration,
@@ -436,8 +438,8 @@ async def test_a_name_then_a_request_that_says_the_name_again_is_done_once(
 async def test_a_name_then_a_request_with_the_name_last_is_done_once(
     hear: Hear,
 ) -> None:
-    # "Octavia." then 1 s quiet, then "Turn on the living room, Octavia.": the
-    # detector hears that name on a quiet frame after the last word.
+    # "Octavia." then about 2 s quiet, then "Turn on the living room, Octavia.":
+    # the detector hears that name on a quiet frame after the last word.
     heard = await hear(
         "name_then_request_named_last", states(living_room="off", kitchen="off")
     )
@@ -445,6 +447,21 @@ async def test_a_name_then_a_request_with_the_name_last_is_done_once(
     assert heard.states == states(living_room="on", kitchen="off")
     assert heard.played == ["success"]
     assert heard.stt.sent == ["Octavia.", "Octavia. Turn on the living room, Octavia."]
+
+
+async def test_the_name_last_clip_has_its_name_heard_after_its_last_word(
+    config: Config,
+) -> None:
+    # The test above needs this of its clip; a fresh render may lose it.
+    heard = utterances(
+        ClipAudio("name_then_request_named_last"),
+        WakeDetector(WAKE_MODEL, config.wake_threshold),
+    )
+
+    found = [utt async for utt in heard]
+
+    assert len(found) == 2
+    assert found[1].detected_at > found[1].ended_at
 
 
 async def test_a_garbled_request_says_didnt_catch_and_changes_nothing(
