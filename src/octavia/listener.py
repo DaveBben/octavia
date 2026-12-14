@@ -161,8 +161,12 @@ class Utterances:
             woke = hot and self._quiet >= _SILENCE_FRAMES
             self._quiet = 0 if hot else self._quiet + 1
             # The mic has no echo cancellation: what it hears over a reply is dropped.
-            echo = self._player is not None and self._player.playing
-            slot = _Slot(frame, self._vad(frame) and not echo, monotonic(), echo)
+            now = monotonic()
+            player = self._player
+            echo = player is not None and (
+                player.playing or now - player.ended_at <= self._echo_tail_s
+            )
+            slot = _Slot(frame, self._vad(frame) and not echo, now, echo)
             for tail in self._tails:
                 if tail.left > 0:
                     tail.slots.append(slot)

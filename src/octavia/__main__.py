@@ -62,6 +62,7 @@ async def run(config: Config, outside: Outside) -> None:
         outside.audio,
         WakeDetector(WAKE_MODEL, config.wake_threshold),
         player=outside.player,
+        echo_tail_ms=config.echo_tail_ms,
     )
     handler = Handler(
         outside.transcriber,
