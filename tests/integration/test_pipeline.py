@@ -304,6 +304,7 @@ class FakeSpeechToText:
         ]
         self.mode = mode
         self.sent: list[str] = []
+        self.audio: list[bytes] = []  # what each request sent, as it came
 
     def text_of(self, audio: bytes) -> str:
         heard = [
@@ -327,6 +328,7 @@ class FakeSpeechToText:
         if self.mode == "error":
             await ws.send(json.dumps({"type": "error", "error": {"message": "boom"}}))
             return
+        self.audio.append(bytes(audio))
         text = self.text_of(bytes(audio))
         self.sent.append(text)
         event = "conversation.item.input_audio_transcription.completed"
@@ -744,18 +746,28 @@ class PacedClip(ClipAudio):
         # When set, the room's audio reaches `reply_at` s only once a reply plays.
         self.reply_at = reply_at
         self.replying = asyncio.Event()
+        # The speaker's sound still to reach the mic, which has no echo cancellation.
+        self.echo = np.empty(0, dtype=np.int16)
+        self.under_reply: list[bytes] = []  # each frame the mic heard a reply in
 
     def __call__(self) -> float:
         return self.now
 
     async def frames(self) -> AsyncIterator[Frame]:
-        async for frame in super().frames():
+        async for room in super().frames():
             if self.reply_at is not None and self.now >= self.reply_at:
                 await self.replying.wait()
+            heard = room
+            if len(self.echo):
+                part, self.echo = self.echo[:FRAME_SAMPLES], self.echo[FRAME_SAMPLES:]
+                mixed = room.astype(np.int32)
+                mixed[: len(part)] += part
+                heard = np.clip(mixed, -32768, 32767).astype(np.int16)
+                self.under_reply.append(heard.tobytes())
             async with self._tick:
                 self.now += 0.08
                 self._tick.notify_all()
-            yield frame
+            yield heard
         async with self._tick:
             self.ended = True
             self._tick.notify_all()
@@ -773,17 +785,23 @@ class PacedPlayer(FakePlayer):
     def __init__(self, audio: PacedClip, monkeypatch: pytest.MonkeyPatch) -> None:
         super().__init__()
         self.audio = audio
+        self.replies: list[tuple[float, float]] = []  # clip seconds each played
         self._loop = asyncio.get_running_loop()  # made in the test, on its loop
         monkeypatch.setattr("octavia.audio.sd.play", self._device_play)
 
     def _device_play(self, data: Frame, samplerate: int, **_kwargs: object) -> None:
         # sounddevice blocks its thread until the sound ends.
-        seconds = len(data) / samplerate
-        asyncio.run_coroutine_threadsafe(self._sound(seconds), self._loop).result(5)
+        sound = data[:, 0].astype(np.float64)
+        at = np.arange(0, len(sound), samplerate / 16_000)
+        echo = np.interp(at, np.arange(len(sound)), sound).astype(np.int16)
+        asyncio.run_coroutine_threadsafe(self._sound(echo), self._loop).result(5)
 
-    async def _sound(self, seconds: float) -> None:
+    async def _sound(self, echo: Frame) -> None:
+        start = self.audio.now
+        self.audio.echo = echo
         self.audio.replying.set()
-        await self.audio.until(self.audio.now + seconds)
+        await self.audio.until(start + len(echo) / 16_000)
+        self.replies.append((start, self.audio.now))
 
     async def play(self, wav: Path) -> None:
         await Player.play(self, wav)
@@ -841,6 +859,7 @@ async def test_a_name_said_while_the_first_request_is_still_switching_is_not_dro
         "Octavia, turn on the living room.",
         "Octavia, turn off the kitchen.",
     ]
+    assert reply_heard_by_stt(audio, speech) == []
 
 
 # Shutting down
@@ -978,24 +997,59 @@ async def test_the_wake_threshold_comes_from_the_config(config: Config) -> None:
     assert speech.sent == []
 
 
-async def test_a_name_said_while_a_reply_plays_is_done_after_it(
+def reply_heard_by_stt(audio: PacedClip, speech: FakeSpeechToText) -> list[int]:
+    """Which requests sent speech to text any frame the mic heard a reply in."""
+    return [
+        n
+        for n, sent in enumerate(speech.audio)
+        if any(frame in sent for frame in audio.under_reply)
+    ]
+
+
+async def test_a_name_said_over_a_reply_is_dropped_and_logged_as_rejected(
     config: Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The first reply (success.wav, 0.32 s) plays from 4.5 s to 4.82 s, over the
-    # second "Octavia" (detector hits at 4.72-4.8 s): the detector keeps
-    # listening while Octavia replies (AC-20; owner, 2026-12-13).
+    # The first reply (success.wav, 0.32 s) plays from about 4.5 s, over the second
+    # "Octavia" (detector hits at 4.72-4.8 s): that audio is dropped with the reply
+    # (AC-20; owner, 2026-12-13), and what follows has no name in it.
     audio = PacedClip("two_requests", reply_at=4.5)
     speech = FakeSpeechToText("two_requests", "ok")
-    outside = FakeOutside(
-        PacedPlayer(audio, monkeypatch),
-        FakeLights(states(living_room="off", kitchen="on")),
-    )
+    player = PacedPlayer(audio, monkeypatch)
+    outside = FakeOutside(player, FakeLights(states(living_room="off", kitchen="on")))
 
     await run_once(config, audio, speech, outside)
 
+    assert outside.lights.states == states(living_room="on", kitchen="on")
+    assert outside.player.played == ["success"]
+    assert speech.sent[0] == "Octavia, turn on the living room."
+    assert reply_heard_by_stt(audio, speech) == []
+    assert [
+        (line["addressed"], line["transcript"], line["outcome"])
+        for line in read_log(config.log_dir)
+    ] == [
+        (True, "Octavia, turn on the living room.", "SUCCESS"),
+        (False, None, None),
+    ]
+
+
+async def test_a_name_said_after_a_reply_ends_is_done_without_the_reply(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The living room is already on, so the first reply is spoken: "already on",
+    # 1.6 s. The room's audio waits at 4.2 s for it, so it ends just before
+    # the second "Octavia" at 5.88 s: the pre-roll would reach back into it.
+    audio = PacedClip("two_requests_apart", reply_at=4.2)
+    speech = FakeSpeechToText("two_requests_apart", "ok")
+    player = PacedPlayer(audio, monkeypatch)
+    outside = FakeOutside(player, FakeLights(states(living_room="on", kitchen="on")))
+
+    await run_once(config, audio, speech, outside)
+
+    assert 5.88 - 0.56 < player.replies[0][1] < 5.88  # what this test needs
     assert outside.lights.states == states(living_room="on", kitchen="off")
-    assert outside.player.played == ["success", "success"]
+    assert outside.player.played == ["already_on", "success"]
     assert speech.sent == [
         "Octavia, turn on the living room.",
         "Octavia, turn off the kitchen.",
     ]
+    assert reply_heard_by_stt(audio, speech) == []

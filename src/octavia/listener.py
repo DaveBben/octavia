@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from silero_vad import load_silero_vad
 
-from octavia.audio import FRAME_MS, RATE, AudioIn, Frame
+from octavia.audio import FRAME_MS, RATE, AudioIn, Frame, Player
 from octavia.wake import WakeDetector
 
 Vad = Callable[[Frame], bool]
@@ -65,7 +65,10 @@ def default_vad() -> Vad:
 
 
 class Utterances:
-    def __init__(self, audio: AudioIn, wake: WakeDetector, vad: Vad) -> None:
+    def __init__(
+        self, audio: AudioIn, wake: WakeDetector, vad: Vad, player: Player | None = None
+    ) -> None:
+        self._player = player
         self._frames = audio.frames()
         self._wake = wake
         self._vad = vad
@@ -205,6 +208,9 @@ def _from_speech_start(ring: list[_Slot]) -> list[_Slot]:
 
 
 def utterances(
-    audio: AudioIn, wake: WakeDetector, vad: Vad | None = None
+    audio: AudioIn,
+    wake: WakeDetector,
+    vad: Vad | None = None,
+    player: Player | None = None,
 ) -> Utterances:
-    return Utterances(audio, wake, vad or default_vad())
+    return Utterances(audio, wake, vad or default_vad(), player)

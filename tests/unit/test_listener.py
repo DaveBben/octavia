@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import torch
 
-from octavia.audio import FRAME_SAMPLES, AudioIn, Frame
+from octavia.audio import FRAME_SAMPLES, AudioIn, Frame, Player
 from octavia.listener import Utterance, Utterances, Vad, default_vad, utterances
 from octavia.wake import WakeDetector
 
@@ -543,6 +543,118 @@ class QuietRoom(LiveAudio):
             yield audio
         await asyncio.Event().wait()
         yield frame(-1)  # never reached: makes this an async generator
+
+
+class ReplyingAudio(FakeAudio):
+    """As FakeAudio, with Octavia's speaker playing a reply over the frames in `replying`."""
+
+    def __init__(
+        self, count: int, clock: FakeClock, player: Player, replying: set[int]
+    ) -> None:
+        super().__init__(count, clock)
+        self.player = player
+        self.replying = replying
+
+    async def frames(self) -> AsyncIterator[Frame]:
+        async for audio in super().frames():
+            self.player.playing = int(audio[0]) in self.replying
+            yield audio
+
+
+def replying_stream(
+    count: int,
+    speech: set[int],
+    hits: Iterable[int],
+    replying: set[int],
+    clock: FakeClock,
+) -> Utterances:
+    # The VAD hears the reply as speech too, as a mic with no echo cancellation does.
+    player = Player("octavia-speaker")
+    audio = ReplyingAudio(count, clock, player, replying)
+    return utterances(
+        audio, FakeWake(hits), vad=vad_for(speech | replying), player=player
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("replying", "kept"),
+    [(range(15, 21), range(21, 40)), (range(25, 29), range(29, 40))],
+    ids=["reply_at_15_to_20", "reply_at_25_to_28"],
+)
+async def test_the_pre_roll_never_reaches_back_before_the_end_of_the_last_reply(
+    clock: FakeClock, replying: range, kept: range
+) -> None:
+    # Talk from frame 10 with the name last (39); a reply plays over part of it.
+    heard = replying_stream(60, spans(range(10, 40)), [39], set(replying), clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [list(kept)]
+
+
+@pytest.mark.anyio
+async def test_a_name_said_over_a_reply_is_dropped_with_it(clock: FakeClock) -> None:
+    # "Octavia, turn off the kitchen" at 10-30, the name heard at 15, while a reply
+    # plays at 12-20: only what follows the reply is kept, and it has no name.
+    heard = replying_stream(60, spans(range(10, 31)), [15], set(range(12, 21)), clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [list(range(21, 31))]
+
+
+@pytest.mark.anyio
+async def test_a_hit_on_a_reply_with_nothing_said_after_it_gives_empty_audio(
+    clock: FakeClock,
+) -> None:
+    # The detector fires on the reply itself (13); the room is quiet after it.
+    heard = replying_stream(60, set(), [13], set(range(8, 21)), clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [[]]
+    assert found[0].detected_at == found[0].ended_at == START + 13 * FRAME_S
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("replying", "kept"),
+    [
+        (range(32, 35), [*range(10, 31)]),
+        (range(20, 25), [*range(10, 20), *range(25, 41)]),
+    ],
+    ids=["after_the_last_word", "in_the_middle"],
+)
+async def test_a_reply_after_the_name_is_left_out_and_what_came_before_it_kept(
+    clock: FakeClock, replying: range, kept: list[int]
+) -> None:
+    # "Octavia, turn on the living room" from 10, the name heard at 12; a reply
+    # (the last request's, after its switching) plays later in the utterance.
+    speech = spans(range(10, 31)) if replying.start > 30 else spans(range(10, 41))
+    heard = replying_stream(70, speech, [12], set(replying), clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [kept]
+
+
+@pytest.mark.anyio
+async def test_a_follow_up_takes_no_reply_and_nothing_from_before_it(
+    clock: FakeClock,
+) -> None:
+    # A bare name (10-12), then a reply plays (20-35), then the request (40-50):
+    # the follow-up takes only the request, not the reply nor the name before it.
+    heard = replying_stream(
+        100, spans(range(10, 13), range(40, 51)), [12], set(range(20, 36)), clock
+    )
+    first = await anext(heard)
+    await collect(heard)
+
+    joined = await heard.follow_up(first)
+
+    assert joined is not None
+    assert numbers(joined.audio) == list(range(40, 51))
 
 
 @pytest.mark.anyio

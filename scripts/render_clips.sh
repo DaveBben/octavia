@@ -60,6 +60,12 @@ CLIPS: dict[str, list[str | float]] = {
     # Not a plain request, so the model is asked (AC-21).
     "switch_on": ["Octavia, switch on the living room."],
     # The second said while the first is still being handled (AC-20).
+    # Far enough apart for a spoken reply to the first to end before the second.
+    "two_requests_apart": [
+        "Octavia, turn on the living room.",
+        2.5,
+        "Octavia, turn off the kitchen.",
+    ],
     "two_requests": [
         "Octavia, turn on the living room.",
         1.0,

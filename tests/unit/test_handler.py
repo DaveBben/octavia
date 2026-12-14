@@ -1137,6 +1137,24 @@ async def test_a_follow_up_that_held_a_request_the_model_failed_on_is_still_take
 
 
 @pytest.mark.anyio
+async def test_a_hit_whose_audio_was_all_a_reply_is_logged_as_rejected_without_stt() -> (
+    None
+):
+    # The listener dropped every frame of it: Octavia's own voice.
+    w = world([])
+    empty = Utterance(np.empty(0, dtype=np.int16), 10.0, 10.0)
+
+    outcome = await w.handler.handle(empty)
+
+    assert outcome is None
+    assert w.transcriber.heard == []
+    assert w.said() == []
+    assert [(e.addressed, e.transcript, e.outcome) for e in w.log.entries] == [
+        (False, None, None)
+    ]
+
+
+@pytest.mark.anyio
 async def test_the_queue_counts_each_request_done_once_handled_even_a_failed_one() -> (
     None
 ):

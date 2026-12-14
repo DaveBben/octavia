@@ -45,6 +45,7 @@ class AudioIn:
 class Player:
     def __init__(self, sink: str) -> None:
         self._sink = sink
+        self.playing = False
 
     async def play(self, wav: Path) -> None:
         with wave.open(str(wav), "rb") as file:
