@@ -1035,6 +1035,42 @@ async def test_a_queued_utterance_whose_audio_a_follow_up_took_is_skipped() -> N
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("woke_at", "done"),
+    [(13.0, False), (13.08, True)],
+    ids=["on_the_last_word_taken", "on_the_frame_after"],
+)
+async def test_decided_myself_a_name_heard_on_the_last_word_a_follow_up_took_is_in_it(
+    woke_at: float, *, done: bool
+) -> None:
+    joined = heard_at(2, 10.0, 13.0)
+    w = world(
+        [
+            "Octavia.",
+            "Octavia, turn on the living room",
+            "Octavia, turn off the kitchen",
+        ],
+        follow_up=joined,
+        states=with_on(*KITCHEN),
+    )
+    queue: asyncio.Queue[Utterance] = asyncio.Queue()
+    queue.put_nowait(heard_at(1, 10.0, 10.6))
+    queue.put_nowait(heard_at(3, woke_at, 14.0))
+    runner = asyncio.create_task(w.handler.run(queue))
+    drained = asyncio.create_task(queue.join())
+    try:
+        done_tasks, _ = await asyncio.wait({drained}, timeout=2)
+        assert drained in done_tasks, "queue.join() never returned"
+    finally:
+        drained.cancel()
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+    assert len(w.transcriber.heard) == (3 if done else 2)
+    assert states_of(w, KITCHEN) == (["off"] * 2 if done else ["on"] * 2)
+
+
+@pytest.mark.anyio
 async def test_the_queue_counts_each_request_done_once_handled_even_a_failed_one() -> (
     None
 ):
