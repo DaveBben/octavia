@@ -82,6 +82,18 @@
       "end": 78942
     }
   ],
+  "name_then_request_named_last": [
+    {
+      "text": "Octavia.",
+      "start": 17118,
+      "end": 27134
+    },
+    {
+      "text": "Turn on the living room, Octavia.",
+      "start": 60002,
+      "end": 89092
+    }
+  ],
   "garbled": [
     {
       "text": "Octavia, turn on the mmhm.",

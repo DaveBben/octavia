@@ -103,6 +103,23 @@ for name, plan in CLIPS.items():
         file.writeframes(audio.tobytes())
     manifest[name] = parts
 
+# "Octavia.", then "Turn on the living room, Octavia." spliced from two rendered
+# clips: in this render of name_last the wake model hears the name on a quiet frame
+# after the last word, which a fresh render of the whole may not do.
+CUT = 44_000  # the bare name and 1 s of quiet after it
+named, last = (out / "name_then_named_request.wav", out / "name_last.wav")
+with wave.open(str(named), "rb") as a, wave.open(str(last), "rb") as b:
+    spliced = a.readframes(CUT) + b.readframes(b.getnframes())
+with wave.open(str(out / "name_then_request_named_last.wav"), "wb") as file:
+    file.setnchannels(1)
+    file.setsampwidth(2)
+    file.setframerate(RATE)
+    file.writeframes(spliced)
+manifest["name_then_request_named_last"] = manifest["name_then_named_request"][:1] + [
+    part | {"start": part["start"] + CUT, "end": part["end"] + CUT}
+    for part in manifest["name_last"]
+]
+
 (out / "clips.json").write_text(json.dumps(manifest, indent=2) + "\n")
 print(f"rendered {len(manifest)} clips into {out}/")
 EOF

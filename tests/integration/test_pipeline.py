@@ -433,6 +433,20 @@ async def test_a_name_then_a_request_that_says_the_name_again_is_done_once(
     assert heard.stt.sent == ["Octavia.", "Octavia. Octavia, turn on the living room."]
 
 
+async def test_a_name_then_a_request_with_the_name_last_is_done_once(
+    hear: Hear,
+) -> None:
+    # "Octavia." then 1 s quiet, then "Turn on the living room, Octavia.": the
+    # detector hears that name on a quiet frame after the last word.
+    heard = await hear(
+        "name_then_request_named_last", states(living_room="off", kitchen="off")
+    )
+
+    assert heard.states == states(living_room="on", kitchen="off")
+    assert heard.played == ["success"]
+    assert heard.stt.sent == ["Octavia.", "Octavia. Turn on the living room, Octavia."]
+
+
 async def test_a_garbled_request_says_didnt_catch_and_changes_nothing(
     hear: Hear,
 ) -> None:
@@ -799,10 +813,10 @@ async def test_the_wake_threshold_comes_from_the_config(config: Config) -> None:
 async def test_a_name_said_while_a_reply_plays_is_done_after_it(
     config: Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The first reply starts at 4.3 s and the second "Octavia" (detector hits at
-    # 4.72-4.8 s) falls in it: the detector keeps listening while Octavia
-    # replies (AC-20; owner, 2026-12-13).
-    audio = PacedClip("two_requests", reply_at=4.3)
+    # The first reply (success.wav, 0.32 s) plays from 4.5 s to 4.82 s, over the
+    # second "Octavia" (detector hits at 4.72-4.8 s): the detector keeps
+    # listening while Octavia replies (AC-20; owner, 2026-12-13).
+    audio = PacedClip("two_requests", reply_at=4.5)
     speech = FakeSpeechToText("two_requests", "ok")
     outside = FakeOutside(
         PacedPlayer(audio, monkeypatch),

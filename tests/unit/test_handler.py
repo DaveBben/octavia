@@ -1034,28 +1034,10 @@ async def test_a_queued_utterance_whose_audio_a_follow_up_took_is_skipped() -> N
     ]
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("woke_at", "done"),
-    [(13.0, False), (13.08, True)],
-    ids=["on_the_last_word_taken", "on_the_frame_after"],
-)
-async def test_decided_myself_a_name_heard_on_the_last_word_a_follow_up_took_is_in_it(
-    woke_at: float, *, done: bool
-) -> None:
-    joined = heard_at(2, 10.0, 13.0)
-    w = world(
-        [
-            "Octavia.",
-            "Octavia, turn on the living room",
-            "Octavia, turn off the kitchen",
-        ],
-        follow_up=joined,
-        states=with_on(*KITCHEN),
-    )
+async def run_queue(w: World, *utterances: Utterance) -> None:
     queue: asyncio.Queue[Utterance] = asyncio.Queue()
-    queue.put_nowait(heard_at(1, 10.0, 10.6))
-    queue.put_nowait(heard_at(3, woke_at, 14.0))
+    for utt in utterances:
+        queue.put_nowait(utt)
     runner = asyncio.create_task(w.handler.run(queue))
     drained = asyncio.create_task(queue.join())
     try:
@@ -1066,8 +1048,57 @@ async def test_decided_myself_a_name_heard_on_the_last_word_a_follow_up_took_is_
         runner.cancel()
         await asyncio.gather(runner, return_exceptions=True)
 
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("ended_at", "done"),
+    [(13.0, False), (13.08, True)],
+    ids=["ends_on_the_last_word_taken", "ends_a_frame_after"],
+)
+async def test_decided_myself_a_copy_is_judged_by_where_its_audio_ends_not_its_wake(
+    ended_at: float, *, done: bool
+) -> None:
+    # "Turn on the living room, Octavia.": the name is heard on the frame after
+    # the last word (13.08 s), yet the loop's copy ends where the follow-up's did.
+    joined = heard_at(2, 10.0, 13.0)
+    w = world(
+        [
+            "Octavia.",
+            "Octavia. Turn on the living room, Octavia.",
+            "Octavia, turn off the kitchen",
+        ],
+        follow_up=joined,
+        states=with_on(*KITCHEN),
+    )
+
+    await run_queue(w, heard_at(1, 10.0, 10.6), heard_at(3, 13.08, ended_at))
+
     assert len(w.transcriber.heard) == (3 if done else 2)
     assert states_of(w, KITCHEN) == (["off"] * 2 if done else ["on"] * 2)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("second", "reply"),
+    [("Octavia.", "didnt_catch.wav"), (TranscriptionError("over 2 s"), "couldnt.wav")],
+    ids=["the_name_again", "speech_to_text_failed"],
+)
+async def test_open_question_the_copy_is_skipped_whatever_the_follow_up_gave(
+    second: str | Exception, reply: str
+) -> None:
+    # "Octavia.", then "Octavia." again (or a request STT fails on): the follow-up
+    # took that audio, so its copy is skipped, as the handler.py row says. The
+    # other reading would handle the copy too: a second reply, and a new wait.
+    w = world(
+        ["Octavia.", second, "Octavia, turn on the living room"],
+        follow_up=heard_at(2, 10.0, 12.0),
+    )
+
+    await run_queue(w, heard_at(1, 10.0, 10.6), heard_at(3, 11.5, 12.0))
+
+    assert len(w.transcriber.heard) == 2
+    assert w.said() == [reply]
+    assert states_of(w, LIVING_ROOM) == ["off"] * 4
 
 
 @pytest.mark.anyio
