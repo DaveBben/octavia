@@ -34,7 +34,6 @@ from octavia.config import Config, load
 from octavia.exceptions import HAUnreachableError
 from octavia.ha import SwitchResult
 from octavia.intent import Interpreter
-from octavia.listener import utterances
 from octavia.registry import Area, Light, Registry
 from octavia.stt import Transcriber
 from octavia.wake import WakeDetector
@@ -574,7 +573,9 @@ async def test_a_name_then_a_request_with_the_name_last_is_done_once(
     hear: Hear,
 ) -> None:
     # "Octavia." then about 2 s quiet, then "Turn on the living room, Octavia.":
-    # the detector hears that name on a quiet frame after the last word.
+    # the detector hears that name while it is spoken. Heard on a quiet frame
+    # after the last word instead, see test_a_name_heard_after_the_last_word_*
+    # and the handler's name_after_the_last_word_ends_on_it.
     heard = await hear(
         "name_then_request_named_last", states(living_room="off", kitchen="off")
     )
@@ -582,21 +583,6 @@ async def test_a_name_then_a_request_with_the_name_last_is_done_once(
     assert heard.states == states(living_room="on", kitchen="off")
     assert heard.played == ["success"]
     assert heard.stt.sent == ["Octavia.", "Octavia. Turn on the living room, Octavia."]
-
-
-async def test_the_name_last_clip_has_its_name_heard_after_its_last_word(
-    config: Config,
-) -> None:
-    # The test above needs this of its clip; a fresh render may lose it.
-    heard = utterances(
-        ClipAudio("name_then_request_named_last"),
-        WakeDetector(WAKE_MODEL, config.wake_threshold),
-    )
-
-    found = [utt async for utt in heard]
-
-    assert len(found) == 2
-    assert found[1].detected_at > found[1].ended_at
 
 
 async def test_a_name_then_the_name_again_then_a_request_says_didnt_catch_then_does_it(
@@ -1008,18 +994,31 @@ async def test_the_lights_with_no_room_named_are_the_speakers_room_from_the_conf
     assert outside.player.played == ["success"]
 
 
-async def test_the_wake_threshold_comes_from_the_config(config: Config) -> None:
-    # The clip scores about 0.94; at 0.99 nothing wakes.
-    strict = dataclasses.replace(config, wake_threshold=0.99)
-    speech = FakeSpeechToText("turn_on", "ok")
+@pytest.mark.parametrize(
+    ("threshold", "woken"), [(0.97, True), (0.99, False)], ids=["below", "above"]
+)
+async def test_the_wake_threshold_comes_from_the_config(
+    config: Config, threshold: float, *, woken: bool
+) -> None:
+    # The clip's "Octavia" scores 0.980 at most: it wakes at 0.97, not at 0.99,
+    # so no one fixed threshold passes both.
+    speech = FakeSpeechToText("name_then_pause", "ok")
     outside = FakeOutside(
         FakePlayer(), FakeLights(states(living_room="off", kitchen="off"))
     )
 
-    await run_once(strict, ClipAudio("turn_on"), speech, outside)
+    await run_once(
+        dataclasses.replace(config, wake_threshold=threshold),
+        ClipAudio("name_then_pause"),
+        speech,
+        outside,
+    )
 
-    assert outside.lights.states == states(living_room="off", kitchen="off")
-    assert speech.sent == []
+    lit = "on" if woken else "off"
+    assert outside.lights.states == states(living_room=lit, kitchen="off")
+    assert speech.sent == (
+        ["Octavia.", "Octavia. Turn on the living room."] if woken else []
+    )
 
 
 def reply_heard_by_stt(audio: PacedClip, speech: FakeSpeechToText) -> list[int]:

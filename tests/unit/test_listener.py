@@ -383,6 +383,21 @@ async def test_it_says_when_the_name_was_heard_and_when_the_speech_ended(
 
 
 @pytest.mark.anyio
+async def test_a_name_heard_after_the_last_word_ends_the_utterance_before_it_was_heard(
+    clock: FakeClock,
+) -> None:
+    # "Turn on the living room, Octavia." with the name heard on frame 31, the
+    # quiet frame after the last word, 30.
+    heard, _ = stream(70, spans(range(10, 31)), [31], clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [list(range(10, 31))]
+    assert found[0].detected_at == pytest.approx(START + 31 * FRAME_S)
+    assert found[0].ended_at == pytest.approx(START + 30 * FRAME_S)
+
+
+@pytest.mark.anyio
 async def test_speech_without_the_wake_word_gives_nothing(clock: FakeClock) -> None:
     heard, _ = stream(60, spans(range(5, 50)), [], clock)
 
