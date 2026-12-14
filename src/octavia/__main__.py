@@ -61,6 +61,7 @@ async def run(config: Config, outside: Outside) -> None:
     heard = utterances(
         outside.audio,
         WakeDetector(WAKE_MODEL, config.wake_threshold),
+        player=outside.player,
     )
     handler = Handler(
         outside.transcriber,

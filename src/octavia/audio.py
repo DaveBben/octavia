@@ -45,11 +45,17 @@ class AudioIn:
 class Player:
     def __init__(self, sink: str) -> None:
         self._sink = sink
-        self.playing = False
+        self.playing = False  # the listener drops what the mic hears meanwhile
 
     async def play(self, wav: Path) -> None:
         with wave.open(str(wav), "rb") as file:
             rate = file.getframerate()
             samples = np.frombuffer(file.readframes(file.getnframes()), dtype=np.int16)
             data = samples.reshape(-1, file.getnchannels())
-        await asyncio.to_thread(sd.play, data, rate, device=self._sink, blocking=True)
+        self.playing = True
+        try:
+            await asyncio.to_thread(
+                sd.play, data, rate, device=self._sink, blocking=True
+            )
+        finally:
+            self.playing = False

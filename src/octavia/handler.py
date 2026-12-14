@@ -168,6 +168,9 @@ class Handler:
             entry.ms["total"] = _ms(self.clock() - self._ended_at)
 
     async def _decide(self, utt: Utterance, entry: RequestLog) -> Outcome:
+        if not len(utt.audio):
+            entry.addressed = False  # all of it was Octavia's own reply (AC-20)
+            return None
         try:
             transcript = await self._timed(
                 entry, "stt", self.transcriber.transcribe(utt.audio)

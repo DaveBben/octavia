@@ -41,8 +41,9 @@ class Utterance:
 @dataclass(frozen=True)
 class _Slot:
     frame: Frame
-    speech: bool
+    speech: bool  # never while Octavia's reply plays
     at: float
+    echo: bool = False  # read while Octavia's reply played: never kept (AC-20)
 
 
 def default_vad() -> Vad:
@@ -123,7 +124,9 @@ class Utterances:
             heard.append(slot)
             quiet = 0 if slot.speech else quiet + 1
         more = _cut(heard, utterance.detected_at)
-        audio = np.concatenate([utterance.audio, more.audio])
+        # A reply between the name and the request: the name is lost with it.
+        replied = any(s.echo for s in tail.slots[:start])
+        audio = more.audio if replied else np.concatenate([utterance.audio, more.audio])
         return Utterance(audio, utterance.detected_at, more.ended_at)
 
     def _keep_tail(self, utterance: Utterance) -> None:
@@ -151,7 +154,9 @@ class Utterances:
             hot = self._wake.feed(frame)
             woke = hot and self._quiet >= _SILENCE_FRAMES
             self._quiet = 0 if hot else self._quiet + 1
-            slot = _Slot(frame, self._vad(frame), monotonic())
+            # The mic has no echo cancellation: what it hears over a reply is dropped.
+            echo = self._player is not None and self._player.playing
+            slot = _Slot(frame, self._vad(frame) and not echo, monotonic(), echo)
             for tail in self._tails:
                 if tail.left > 0:
                     tail.slots.append(slot)
@@ -159,6 +164,7 @@ class Utterances:
         return slot, woke
 
     async def _until_silence(self, heard: list[_Slot], detected_at: float) -> Utterance:
+        woke = len(heard) - 1
         quiet = _trailing_quiet(heard)
         while (
             quiet < _SILENCE_FRAMES
@@ -167,7 +173,7 @@ class Utterances:
         ):
             heard.append(read[0])
             quiet = 0 if read[0].speech else quiet + 1
-        return _cut(heard, detected_at)
+        return _cut(heard, detected_at, woke)
 
 
 @dataclass(eq=False)
@@ -179,11 +185,19 @@ class _Tail:
     slots: list[_Slot] = field(default_factory=list)
 
 
-def _cut(heard: list[_Slot], detected_at: float) -> Utterance:
-    """The utterance ends where speech did; if there was none, at the first frame."""
-    last = max((i for i, s in enumerate(heard) if s.speech), default=0)
-    audio = np.concatenate([s.frame for s in heard[: last + 1]])
-    return Utterance(audio, detected_at, heard[last].at)
+def _cut(heard: list[_Slot], detected_at: float, woke: int = -1) -> Utterance:
+    """The utterance ends where speech did; if there was none, at the first frame.
+
+    It starts after the last reply heard up to the wake hit at `woke`, and any reply
+    heard after the hit is left out; with nothing left, its audio is empty.
+    """
+    replied = max((i for i, s in enumerate(heard[: woke + 1]) if s.echo), default=-1)
+    kept = [s for s in heard[replied + 1 :] if not s.echo]
+    if not kept:
+        return Utterance(np.empty(0, dtype=np.int16), detected_at, detected_at)
+    last = max((i for i, s in enumerate(kept) if s.speech), default=0)
+    audio = np.concatenate([s.frame for s in kept[: last + 1]])
+    return Utterance(audio, detected_at, kept[last].at)
 
 
 def _trailing_quiet(slots: list[_Slot]) -> int:
