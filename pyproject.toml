@@ -229,7 +229,8 @@ source_paths = ["src/"]
 # A test that reads any other file, such as a config file in the repository
 # root, fails there until that file is named here.
 # tests/unit/test_config.py reads octavia.toml; tests/unit/test_phrases.py the WAVs;
-# tests/integration/test_pipeline.py the wake model, through __main__.WAKE_MODEL.
+# tests/integration/test_pipeline.py and tests/unit/test_wake_model.py the wake
+# model, through __main__.WAKE_MODEL.
 also_copy = ["octavia.toml", "assets/phrases", "assets/wake"]
 
 [tool.vulture]
