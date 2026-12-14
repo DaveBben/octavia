@@ -594,14 +594,23 @@ async def test_the_pre_roll_never_reaches_back_before_the_end_of_the_last_reply(
 
 
 @pytest.mark.anyio
-async def test_a_name_said_over_a_reply_is_dropped_with_it(clock: FakeClock) -> None:
+@pytest.mark.parametrize(
+    ("replying", "kept"),
+    [(range(12, 17), list(range(17, 31))), (range(12, 21), [])],
+    ids=["reply_ends_just_after_the_name", "reply_runs_on_over_560_ms"],
+)
+async def test_a_name_said_over_a_reply_is_dropped_with_it(
+    clock: FakeClock, replying: range, kept: list[int]
+) -> None:
     # "Octavia, turn off the kitchen" at 10-30, the name heard at 15, while a reply
-    # plays at 12-20: only what follows the reply is kept, and it has no name.
-    heard = replying_stream(60, spans(range(10, 31)), [15], set(range(12, 21)), clock)
+    # plays from 12: only what follows the reply is kept, and it has no name. A
+    # reply counts as quiet, so one still playing 7 frames after the name ends the
+    # utterance with nothing (decided myself: the words after hold no name anyway).
+    heard = replying_stream(60, spans(range(10, 31)), [15], set(replying), clock)
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(21, 31))]
+    assert [numbers(u.audio) for u in found] == [kept]
 
 
 @pytest.mark.anyio

@@ -748,6 +748,10 @@ class PacedClip(ClipAudio):
         self.replying = asyncio.Event()
         # The speaker's sound still to reach the mic, which has no echo cancellation.
         self.echo = np.empty(0, dtype=np.int16)
+        # Set once the player has finished a reply: the room waits on it, as the
+        # player takes no time at all in the room's own time.
+        self.reply_over = asyncio.Event()
+        self._sounding = False
         self.under_reply: list[bytes] = []  # each frame the mic heard a reply in
 
     def __call__(self) -> float:
@@ -757,8 +761,13 @@ class PacedClip(ClipAudio):
         async for room in super().frames():
             if self.reply_at is not None and self.now >= self.reply_at:
                 await self.replying.wait()
+            if self._sounding and not len(self.echo):
+                await self.reply_over.wait()
+                self.reply_over.clear()
+                self._sounding = False
             heard = room
             if len(self.echo):
+                self._sounding = True
                 part, self.echo = self.echo[:FRAME_SAMPLES], self.echo[FRAME_SAMPLES:]
                 mixed = room.astype(np.int32)
                 mixed[: len(part)] += part
@@ -805,6 +814,7 @@ class PacedPlayer(FakePlayer):
 
     async def play(self, wav: Path) -> None:
         await Player.play(self, wav)
+        self.audio.reply_over.set()
         await super().play(wav)
 
 
