@@ -35,7 +35,11 @@ def samples_where_it_wakes(clip: str) -> list[int]:
 @pytest.mark.filterwarnings("ignore:Specified provider:UserWarning")
 # "Could you, Octavia, turn on the living room lights?"; "Did Octavia turn the lights off?"
 @pytest.mark.parametrize("clip", ["name_middle", "talk_about"])
-def test_it_wakes_on_the_name_mid_sentence_while_it_is_spoken(clip: str) -> None:
+def test_it_wakes_on_the_name_mid_sentence_before_the_sentence_ends(
+    clip: str,
+) -> None:
+    # clips.json gives each sentence's span, not the name's: a wake on a later
+    # word would pass too.
     [sentence] = SAID[clip]
     wakes = samples_where_it_wakes(clip)
 

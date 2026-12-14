@@ -1034,8 +1034,9 @@ async def test_a_name_said_over_a_reply_is_dropped_and_logged_as_rejected(
     config: Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The first reply (success.wav, 0.32 s) plays from about 4.5 s, over the second
-    # "Octavia" (detector hits at 4.72-4.8 s): that audio is dropped with the reply
-    # (AC-20; owner, 2026-12-13), and what follows has no name in it.
+    # "Octavia" (detector hits on frames read from 4.72 to 5.2 s, each within 6
+    # frames of the last, so one name): that audio, the reply and its 300 ms tail
+    # are dropped (AC-20; owner, 2026-12-13), and what follows has no name in it.
     audio = PacedClip("two_requests", reply_at=4.5)
     speech = FakeSpeechToText("two_requests", "ok")
     player = PacedPlayer(audio, monkeypatch)

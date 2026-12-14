@@ -564,18 +564,27 @@ class ReplyingAudio(FakeAudio):
     """As FakeAudio, with Octavia's speaker playing a reply over the frames in `replying`."""
 
     def __init__(
-        self, count: int, clock: FakeClock, player: Player, replying: set[int]
+        self,
+        count: int,
+        clock: FakeClock,
+        player: Player,
+        replying: set[int],
+        ended_at: float | None = None,
     ) -> None:
         super().__init__(count, clock)
         self.player = player
         self.replying = replying
+        self.ended_at = ended_at
 
     async def frames(self) -> AsyncIterator[Frame]:
         async for audio in super().frames():
             playing = int(audio[0]) in self.replying
             if self.player.playing and not playing:
-                # It ended halfway between the reply's last frame and this one.
-                self.player.ended_at = self.clock.now - FRAME_S / 2
+                # Unless told, it ended halfway between the reply's last frame and this.
+                halfway = self.clock.now - FRAME_S / 2
+                self.player.ended_at = (
+                    halfway if self.ended_at is None else self.ended_at
+                )
             self.player.playing = playing
             yield audio
 
@@ -932,6 +941,30 @@ def test_the_real_silero_model_hears_silence_as_not_speech() -> None:
     assert [vad(np.zeros(FRAME_SAMPLES, dtype=np.int16)) for _ in range(6)] == [
         False
     ] * 6
+
+
+@pytest.mark.anyio
+async def test_a_frame_read_exactly_echo_tail_ms_after_a_reply_is_echo(
+    clock: FakeClock,
+) -> None:
+    # A reply over frames 10-11 ends exactly 250 ms before frame 15 is read (the
+    # owner, 2026-12-14: "within" includes the edge). Talk runs from 12 to the
+    # name at 39: frame 15 is the last kept out.
+    player = Player("octavia-speaker")
+    replying = {10, 11}
+    ended_at = START + 15 * FRAME_S - 0.25
+    heard = utterances(
+        ReplyingAudio(60, clock, player, replying, ended_at),
+        FakeWake([39]),
+        vad=vad_for(spans(range(12, 40)) | replying),
+        player=player,
+        echo_tail_ms=250,
+    )
+
+    found = await collect(heard)
+
+    assert (START + 15 * FRAME_S) - ended_at == 0.25  # what this test needs
+    assert [numbers(u.audio) for u in found] == [list(range(16, 40))]
 
 
 @pytest.mark.anyio
