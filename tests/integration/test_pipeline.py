@@ -8,19 +8,23 @@ Lights; the speaker is a fake Player that records which phrase it played.
 """
 
 import asyncio
+import copy
 import dataclasses
 import json
 import os
 import signal
+import warnings
 import wave
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 import httpx
 import numpy as np
 import pytest
+from openwakeword.model import Model
+from silero_vad import load_silero_vad
 from websockets.asyncio.server import ServerConnection, serve
 
 from octavia.__main__ import WAKE_MODEL, Outside, run
@@ -42,6 +46,101 @@ pytestmark = [
         "ignore:Specified provider 'CUDAExecutionProvider' is not in available provider names"
     ),
 ]
+
+
+# Loading the wake model takes most of a second on a busy machine, so each is
+# loaded once per session and every test runs only inference. Each test still gets
+# them as if fresh: the wake model's buffers go back to how they were when it was
+# loaded, and the VAD's state is reset.
+
+Snapshot = tuple[dict[str, Any], set[str]]
+
+
+def snapshot(obj: object) -> Snapshot:
+    """Copies of `obj`'s state; its ONNX sessions, which hold none and can't be
+    copied, are kept as they are."""
+    saved: dict[str, Any] = {}
+    kept: set[str] = set()
+    for name, value in vars(obj).items():
+        try:
+            saved[name] = copy.deepcopy(value)
+        except TypeError:
+            kept.add(name)
+    return saved, kept
+
+
+def restore(obj: object, snap: Snapshot) -> None:
+    saved, kept = snap
+    state = {name: vars(obj)[name] for name in kept} | copy.deepcopy(saved)
+    vars(obj).clear()
+    vars(obj).update(state)
+
+
+class Vad(Protocol):
+    def reset_states(self) -> None: ...
+
+
+@dataclass
+class Loaded:
+    wake: Model
+    wake_state: list[tuple[object, Snapshot]]
+    vad: Vad  # Silero's
+
+
+@pytest.fixture(scope="session")
+def loaded() -> Loaded:
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", "Specified provider 'CUDAExecutionProvider'")
+        wake = Model(wakeword_model_paths=[str(WAKE_MODEL)])
+    state = [(obj, snapshot(obj)) for obj in (wake, wake.preprocessor)]
+    return Loaded(wake, state, load_silero_vad(onnx=True))
+
+
+@pytest.fixture(autouse=True)
+def shared_models(loaded: Loaded, monkeypatch: pytest.MonkeyPatch) -> None:
+    def wake_model(wakeword_model_paths: list[str], **kwargs: Any) -> Model:
+        if wakeword_model_paths != [str(WAKE_MODEL)]:
+            return Model(wakeword_model_paths=wakeword_model_paths, **kwargs)
+        for obj, snap in loaded.wake_state:
+            restore(obj, snap)
+        return loaded.wake
+
+    def vad_model(**_kwargs: object) -> Vad:
+        loaded.vad.reset_states()
+        return loaded.vad
+
+    monkeypatch.setattr("octavia.wake.Model", wake_model)
+    monkeypatch.setattr("octavia.listener.load_silero_vad", vad_model)
+
+
+def wake_scores(model: Model, clip: Frame) -> list[float]:
+    whole = len(clip) // FRAME_SAMPLES * FRAME_SAMPLES
+    return [
+        max(model.predict(clip[i : i + FRAME_SAMPLES]).values())
+        for i in range(0, whole, FRAME_SAMPLES)
+    ]
+
+
+@pytest.fixture
+def freshly_loaded_scores() -> list[float]:
+    """turn_on's wake scores from a model loaded for this test alone, in setup."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", "Specified provider 'CUDAExecutionProvider'")
+        fresh = Model(wakeword_model_paths=[str(WAKE_MODEL)])
+    return wake_scores(fresh, read_clip("turn_on"))
+
+
+def test_a_shared_wake_model_hears_a_clip_as_a_freshly_loaded_one_does(
+    loaded: Loaded, freshly_loaded_scores: list[float]
+) -> None:
+    # Every test after the first would otherwise hear with what the last one left.
+    WakeDetector(WAKE_MODEL, 0.5)
+    wake_scores(loaded.wake, read_clip("turn_off")[: 20 * FRAME_SAMPLES])
+
+    WakeDetector(WAKE_MODEL, 0.5)  # as the next test does
+
+    assert wake_scores(loaded.wake, read_clip("turn_on")) == freshly_loaded_scores
+
 
 ROOT = Path(__file__).resolve().parents[2]
 CLIPS = ROOT / "tests" / "fixtures" / "clips"
