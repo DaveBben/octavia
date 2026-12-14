@@ -180,7 +180,6 @@ class Handler:
                 more = await self.follow_up(utt)
                 if more is None:
                     return Phrase.DIDNT_CATCH
-                self._taken_until = more.ended_at
                 self._heard(more, entry)
                 transcript = await self._timed(
                     entry, "stt", self.transcriber.transcribe(more.audio)
@@ -188,6 +187,8 @@ class Handler:
                 entry.transcript = transcript
                 if _BARE_NAME.fullmatch(transcript):
                     return Phrase.DIDNT_CATCH
+                # Taken only once it holds a request: else its copy is still done.
+                self._taken_until = more.ended_at
             # Taken together: the registry may be read while the model thinks.
             registry, read = self.lights.registry, self.lights.registry_read
             intents = rules.parse(transcript, registry)
