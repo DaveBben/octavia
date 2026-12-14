@@ -738,8 +738,13 @@ class PacedClip(ClipAudio):
     """A clip whose clock is its own time, 80 ms a frame: what is said while
     Octavia switches or replies arrives as she does it, as in the room."""
 
-    def __init__(self, clip: str, reply_at: float | None = None) -> None:
+    def __init__(
+        self, clip: str, reply_at: float | None = None, echo_late_frames: int = 0
+    ) -> None:
         super().__init__(clip)
+        # The reply reaches the mic this many frames after the speaker plays it,
+        # as through ROC both ways: its tail is heard after the player is done.
+        self.late = echo_late_frames * FRAME_SAMPLES
         self.now = 0.0
         self.ended = False
         self._tick = asyncio.Condition()
@@ -751,7 +756,7 @@ class PacedClip(ClipAudio):
         # Set once the player has finished a reply: the room waits on it, as the
         # player takes no time at all in the room's own time.
         self.reply_over = asyncio.Event()
-        self._sounding = False
+        self.awaiting_end = False
         self.under_reply: list[bytes] = []  # each frame the mic heard a reply in
 
     def __call__(self) -> float:
@@ -761,18 +766,18 @@ class PacedClip(ClipAudio):
         async for room in super().frames():
             if self.reply_at is not None and self.now >= self.reply_at:
                 await self.replying.wait()
-            if self._sounding and not len(self.echo):
+            if self.awaiting_end and len(self.echo) <= self.late:
                 await self.reply_over.wait()
                 self.reply_over.clear()
-                self._sounding = False
+                self.awaiting_end = False
             heard = room
             if len(self.echo):
-                self._sounding = True
                 part, self.echo = self.echo[:FRAME_SAMPLES], self.echo[FRAME_SAMPLES:]
                 mixed = room.astype(np.int32)
                 mixed[: len(part)] += part
                 heard = np.clip(mixed, -32768, 32767).astype(np.int16)
-                self.under_reply.append(heard.tobytes())
+                if part.any():
+                    self.under_reply.append(heard.tobytes())
             async with self._tick:
                 self.now += 0.08
                 self._tick.notify_all()
@@ -786,10 +791,11 @@ class PacedClip(ClipAudio):
         async with self._tick:
             await self._tick.wait_for(lambda: self.now >= at or self.ended)
 
-    async def heard_all_of_the_echo(self) -> None:
-        """Wait until the mic has heard the whole reply, or the clip ends."""
+    async def speaker_done(self) -> None:
+        """Wait until the speaker has played the whole reply, or the clip ends: all
+        but its late part has reached the mic."""
         async with self._tick:
-            await self._tick.wait_for(lambda: not len(self.echo) or self.ended)
+            await self._tick.wait_for(lambda: len(self.echo) <= self.late or self.ended)
 
 
 class PacedPlayer(FakePlayer):
@@ -802,6 +808,9 @@ class PacedPlayer(FakePlayer):
         self.replies: list[tuple[float, float]] = []  # clip seconds each played
         self._loop = asyncio.get_running_loop()  # made in the test, on its loop
         monkeypatch.setattr("octavia.audio.sd.play", self._device_play)
+        # The player and the listener tell the time by the room's own clock.
+        monkeypatch.setattr("octavia.audio.monotonic", audio)
+        monkeypatch.setattr("octavia.listener.monotonic", audio)
 
     def _device_play(self, data: Frame, samplerate: int, **_kwargs: object) -> None:
         # sounddevice blocks its thread until the sound ends.
@@ -812,9 +821,10 @@ class PacedPlayer(FakePlayer):
 
     async def _sound(self, echo: Frame) -> None:
         start = self.audio.now
-        self.audio.echo = echo
+        self.audio.echo = np.concatenate([np.zeros(self.audio.late, np.int16), echo])
+        self.audio.awaiting_end = True
         self.audio.replying.set()
-        await self.audio.heard_all_of_the_echo()
+        await self.audio.speaker_done()
         self.replies.append((start, self.audio.now))
 
     async def play(self, wav: Path) -> None:
@@ -1066,9 +1076,34 @@ async def test_a_name_said_after_a_reply_ends_is_done_without_the_reply(
     player = PacedPlayer(audio, monkeypatch)
     outside = FakeOutside(player, FakeLights(states(living_room="on", kitchen="on")))
 
-    await run_once(config, audio, speech, outside)
+    # No echo tail: the reply ends too near the name for one (see the next test).
+    await run_once(dataclasses.replace(config, echo_tail_ms=0), audio, speech, outside)
 
     assert 5.88 - 0.56 < player.replies[0][1] < 5.88  # what this test needs
+    assert outside.lights.states == states(living_room="on", kitchen="off")
+    assert outside.player.played == ["already_on", "success"]
+    assert speech.sent == [
+        "Octavia, turn on the living room.",
+        "Octavia, turn off the kitchen.",
+    ]
+    assert reply_heard_by_stt(audio, speech) == []
+
+
+async def test_a_reply_whose_tail_reaches_the_mic_late_does_not_reach_stt(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As above, with octavia.toml's echo_tail_ms (300) and the reply reaching the
+    # mic 2 frames (160 ms) late: its last 2 frames are heard after the player is
+    # done. The room waits at 3.9 s, so the reply ends over 300 ms before 5.88 s.
+    assert config.echo_tail_ms == 300
+    audio = PacedClip("two_requests_apart", reply_at=3.9, echo_late_frames=2)
+    speech = FakeSpeechToText("two_requests_apart", "ok")
+    player = PacedPlayer(audio, monkeypatch)
+    outside = FakeOutside(player, FakeLights(states(living_room="on", kitchen="on")))
+
+    await run_once(config, audio, speech, outside)
+
+    assert player.replies[0][1] + 0.3 < 5.88  # what this test needs
     assert outside.lights.states == states(living_room="on", kitchen="off")
     assert outside.player.played == ["already_on", "success"]
     assert speech.sent == [

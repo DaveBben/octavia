@@ -557,7 +557,11 @@ class ReplyingAudio(FakeAudio):
 
     async def frames(self) -> AsyncIterator[Frame]:
         async for audio in super().frames():
-            self.player.playing = int(audio[0]) in self.replying
+            playing = int(audio[0]) in self.replying
+            if self.player.playing and not playing:
+                # It ended halfway between the reply's last frame and this one.
+                self.player.ended_at = self.clock.now - FRAME_S / 2
+            self.player.playing = playing
             yield audio
 
 
@@ -572,8 +576,38 @@ def replying_stream(
     player = Player("octavia-speaker")
     audio = ReplyingAudio(count, clock, player, replying)
     return utterances(
-        audio, FakeWake(hits), vad=vad_for(speech | replying), player=player
+        audio,
+        FakeWake(hits),
+        vad=vad_for(speech | replying),
+        player=player,
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("echo_tail_ms", "kept"),
+    [(300, range(19, 40)), (250, range(18, 40))],
+    ids=["tail_300_ms", "tail_250_ms"],
+)
+async def test_frames_within_the_echo_tail_after_a_reply_are_echo_and_after_it_speech(
+    clock: FakeClock, echo_tail_ms: int, kept: range
+) -> None:
+    # A reply plays over frames 10-14 and ends 40 ms before frame 15 is read, so
+    # frames 15-19 come 0.04, 0.12, 0.20, 0.28 and 0.36 s after it. Talk runs on
+    # from 10 to the name at 39: the late tail of the reply is never kept.
+    player = Player("octavia-speaker")
+    replying = set(range(10, 15))
+    heard = utterances(
+        ReplyingAudio(60, clock, player, replying),
+        FakeWake([39]),
+        vad=vad_for(spans(range(10, 40)) | replying),
+        player=player,
+        echo_tail_ms=echo_tail_ms,
+    )
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [list(kept)]
 
 
 @pytest.mark.anyio

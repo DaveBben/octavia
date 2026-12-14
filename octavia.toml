@@ -9,4 +9,5 @@ audio_source = "octavia-mic"
 audio_sink = "octavia-speaker"
 wake_threshold = 0.5
 switch_timeout_s = 3.0
+echo_tail_ms = 300  # frames this long after a reply ends still count as echo; set from the Pi's measured loopback delay
 log_dir = "/var/lib/octavia/log"

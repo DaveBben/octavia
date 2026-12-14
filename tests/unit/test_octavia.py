@@ -150,6 +150,7 @@ def test_main_builds_each_part_from_the_config_and_closes_the_model_client(
         'audio_sink = "speaker-b"\n'
         "wake_threshold = 0.7\n"
         "switch_timeout_s = 1.5\n"
+        "echo_tail_ms = 120\n"
         'log_dir = "log"\n'
     )
 

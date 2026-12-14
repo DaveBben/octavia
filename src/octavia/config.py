@@ -16,6 +16,7 @@ class Config:
     audio_sink: str
     wake_threshold: float
     switch_timeout_s: float
+    echo_tail_ms: int
     log_dir: Path
     ha_token: str = field(repr=False)
 

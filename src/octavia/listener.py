@@ -67,9 +67,15 @@ def default_vad() -> Vad:
 
 class Utterances:
     def __init__(
-        self, audio: AudioIn, wake: WakeDetector, vad: Vad, player: Player | None = None
+        self,
+        audio: AudioIn,
+        wake: WakeDetector,
+        vad: Vad,
+        player: Player | None = None,
+        echo_tail_ms: int = 0,
     ) -> None:
         self._player = player
+        self._echo_tail_s = echo_tail_ms / 1000
         self._frames = audio.frames()
         self._wake = wake
         self._vad = vad
@@ -226,5 +232,6 @@ def utterances(
     wake: WakeDetector,
     vad: Vad | None = None,
     player: Player | None = None,
+    echo_tail_ms: int = 0,
 ) -> Utterances:
-    return Utterances(audio, wake, vad or default_vad(), player)
+    return Utterances(audio, wake, vad or default_vad(), player, echo_tail_ms)

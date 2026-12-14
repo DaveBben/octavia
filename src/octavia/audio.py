@@ -4,6 +4,7 @@ import asyncio
 import wave
 from collections.abc import AsyncIterator
 from pathlib import Path
+from time import monotonic
 
 import numpy as np
 import numpy.typing as npt
@@ -46,6 +47,7 @@ class Player:
     def __init__(self, sink: str) -> None:
         self._sink = sink
         self.playing = False  # the listener drops what the mic hears meanwhile
+        self.ended_at = float("-inf")
 
     async def play(self, wav: Path) -> None:
         with wave.open(str(wav), "rb") as file:
@@ -59,3 +61,4 @@ class Player:
             )
         finally:
             self.playing = False
+            self.ended_at = monotonic()
