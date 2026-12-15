@@ -985,6 +985,197 @@ async def test_a_reply_that_fails_to_play_is_logged_and_the_next_request_is_hand
     assert [e.outcome for e in w.log.entries] == ["SUCCESS", "ALREADY_OFF"]
 
 
+def heard_at(n: int, detected_at: float, ended_at: float) -> Utterance:
+    return Utterance(np.full(1_600, n, dtype=np.int16), detected_at, ended_at)
+
+
+@pytest.mark.anyio
+async def test_a_queued_utterance_whose_audio_a_follow_up_took_is_skipped() -> None:
+    # "Octavia." (to 10.6 s), a pause, then "Octavia, turn on the living room"
+    # (to 13.0 s): the bare name's follow-up takes the request, and the loop also
+    # queued it as its own utterance, ending at the same frame. Then, later, a
+    # second request of its own.
+    name = heard_at(1, 10.0, 10.6)
+    joined = heard_at(2, 10.0, 13.0)
+    its_own = heard_at(3, 11.8, 13.0)
+    later = heard_at(4, 15.0, 16.2)
+    w = world(
+        [
+            "Octavia.",
+            "Octavia. Octavia, turn on the living room",
+            "Octavia, turn off the kitchen",
+        ],
+        follow_up=joined,
+        states=with_on(*KITCHEN),
+    )
+    queue: asyncio.Queue[Utterance] = asyncio.Queue()
+    for utt in (name, its_own, later):
+        queue.put_nowait(utt)
+    runner = asyncio.create_task(w.handler.run(queue))
+    drained = asyncio.create_task(queue.join())
+    try:
+        done, _ = await asyncio.wait({drained}, timeout=2)
+        assert drained in done, "queue.join() never returned"
+    finally:
+        drained.cancel()
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+    # Its own copy is never transcribed: one request, one reply.
+    assert [id(audio) for audio in w.transcriber.heard] == [
+        id(name.audio),
+        id(joined.audio),
+        id(later.audio),
+    ]
+    assert w.said() == ["success.wav", "success.wav"]
+    assert [e.transcript for e in w.log.entries] == [
+        "Octavia. Octavia, turn on the living room",
+        "Octavia, turn off the kitchen",
+    ]
+
+
+async def run_queue(w: World, *utterances: Utterance) -> None:
+    queue: asyncio.Queue[Utterance] = asyncio.Queue()
+    for utt in utterances:
+        queue.put_nowait(utt)
+    runner = asyncio.create_task(w.handler.run(queue))
+    drained = asyncio.create_task(queue.join())
+    try:
+        done_tasks, _ = await asyncio.wait({drained}, timeout=2)
+        assert drained in done_tasks, "queue.join() never returned"
+    finally:
+        drained.cancel()
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("detected_at", "ended_at", "done"),
+    [
+        (13.08, 13.0, False),
+        (13.0, 13.5, False),
+        (12.5, 13.5, False),
+        (13.08, 13.08, True),
+    ],
+    ids=[
+        "name_after_the_last_word_ends_on_it",
+        "woken_on_the_last_word_runs_past_it",
+        "woken_inside_runs_past_the_cap",
+        "woken_and_ending_a_frame_after",
+    ],
+)
+async def test_decided_myself_a_copy_whose_wake_or_end_falls_in_the_taken_audio_is_skipped(
+    detected_at: float, ended_at: float, *, done: bool
+) -> None:
+    # The follow-up took audio up to 13.0 s. "Turn on the living room, Octavia."
+    # has its name heard on the frame after the last word, yet the loop's copy
+    # ends where the follow-up's did. A copy woken inside the taken audio can run
+    # on past it when the follow-up is cut at its 15 s cap, the copy later.
+    joined = heard_at(2, 10.0, 13.0)
+    w = world(
+        [
+            "Octavia.",
+            "Octavia. Turn on the living room, Octavia.",
+            "Octavia, turn off the kitchen",
+        ],
+        follow_up=joined,
+        states=with_on(*KITCHEN),
+    )
+
+    await run_queue(w, heard_at(1, 10.0, 10.6), heard_at(3, detected_at, ended_at))
+
+    assert len(w.transcriber.heard) == (3 if done else 2)
+    assert states_of(w, KITCHEN) == (["off"] * 2 if done else ["on"] * 2)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("second", "reply"),
+    [("Octavia.", "didnt_catch.wav"), (TranscriptionError("over 2 s"), "couldnt.wav")],
+    ids=["the_name_again", "speech_to_text_failed"],
+)
+async def test_a_follow_up_that_held_no_request_leaves_its_copy_to_be_done(
+    second: str | Exception, reply: str
+) -> None:
+    # "Octavia.", "Octavia.", "Turn on the living room.": the follow-up holds only
+    # the name again, so the second name is still done on its own (owner,
+    # 2026-12-13). A follow-up STT fails on holds no request either: decided
+    # myself, as then the request is kept rather than lost.
+    copy = heard_at(3, 11.5, 12.0)
+    w = world(
+        ["Octavia.", second, "Octavia, turn on the living room"],
+        follow_up=heard_at(2, 10.0, 12.0),
+    )
+
+    await run_queue(w, heard_at(1, 10.0, 10.6), copy)
+
+    assert len(w.transcriber.heard) == 3
+    assert w.transcriber.heard[2] is copy.audio
+    assert w.said() == [reply, "success.wav"]
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
+
+
+@pytest.mark.anyio
+async def test_a_follow_up_that_held_a_request_the_model_failed_on_is_still_taken() -> (
+    None
+):
+    # already passing: written after the code; fails if taken only once the model answers.
+    # It held a request; only acting on it failed. Its copy is not done again.
+    request = "Octavia. Octavia, switch on the living room"
+    w = world(
+        ["Octavia.", request, "Octavia, switch on the living room"],
+        follow_up=heard_at(2, 10.0, 12.0),
+        model={request: ModelUnavailableError("crashed, or over 2 s")},
+    )
+
+    await run_queue(w, heard_at(1, 10.0, 10.6), heard_at(3, 11.5, 12.0))
+
+    assert len(w.transcriber.heard) == 2
+    assert w.said() == ["couldnt.wav"]
+    assert states_of(w, LIVING_ROOM) == ["off"] * 4
+
+
+@pytest.mark.anyio
+async def test_a_hit_whose_audio_was_all_a_reply_is_logged_as_rejected_without_stt() -> (
+    None
+):
+    # The listener dropped every frame of it: Octavia's own voice.
+    w = world([])
+    empty = Utterance(np.empty(0, dtype=np.int16), 10.0, 10.0)
+
+    outcome = await w.handler.handle(empty)
+
+    assert outcome is None
+    assert w.transcriber.heard == []
+    assert w.said() == []
+    assert [(e.addressed, e.transcript, e.outcome) for e in w.log.entries] == [
+        (False, None, None)
+    ]
+
+
+@pytest.mark.anyio
+async def test_the_queue_counts_each_request_done_once_handled_even_a_failed_one() -> (
+    None
+):
+    """The wiring waits on queue.join() to stop once the mic's audio has ended."""
+    w = world(["Octavia, turn on the living room", "Octavia, turn off the kitchen"])
+    w.player.fails = 1
+    queue: asyncio.Queue[Utterance] = asyncio.Queue()
+    queue.put_nowait(utterance(1))
+    queue.put_nowait(utterance(2))
+    runner = asyncio.create_task(w.handler.run(queue))
+    joined = asyncio.create_task(queue.join())
+    try:
+        done, _ = await asyncio.wait({joined}, timeout=2)
+        assert joined in done, "queue.join() never returned"
+        assert len(w.log.entries) == 2
+    finally:
+        joined.cancel()
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+
 @pytest.mark.anyio
 async def test_a_request_that_fails_before_its_reply_is_still_logged() -> None:
     """Design: one log line per request after the gate, even one lost to a fault."""

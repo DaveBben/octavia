@@ -1,0 +1,166 @@
+{
+  "turn_on": [
+    {
+      "text": "Octavia, turn on the living room.",
+      "start": 19502,
+      "end": 50875
+    }
+  ],
+  "turn_off": [
+    {
+      "text": "Octavia, turn off the living room.",
+      "start": 17175,
+      "end": 49718
+    }
+  ],
+  "name_first": [
+    {
+      "text": "Octavia turn on the living room.",
+      "start": 17100,
+      "end": 46184
+    }
+  ],
+  "name_then_pause": [
+    {
+      "text": "Octavia.",
+      "start": 17127,
+      "end": 27110
+    },
+    {
+      "text": "Turn on the living room.",
+      "start": 48814,
+      "end": 65938
+    }
+  ],
+  "name_last": [
+    {
+      "text": "Turn on the living room, Octavia.",
+      "start": 16002,
+      "end": 45092
+    }
+  ],
+  "name_middle": [
+    {
+      "text": "Could you, Octavia, turn on the living room lights?",
+      "start": 16023,
+      "end": 60130
+    }
+  ],
+  "name_then_long_pause": [
+    {
+      "text": "Octavia.",
+      "start": 17382,
+      "end": 27587
+    },
+    {
+      "text": "Turn on the living room.",
+      "start": 94697,
+      "end": 112250
+    }
+  ],
+  "name_then_silence": [
+    {
+      "text": "Octavia.",
+      "start": 18964,
+      "end": 29342
+    },
+    {
+      "text": "Turn on the living room.",
+      "start": 144304,
+      "end": 163678
+    }
+  ],
+  "name_then_named_request": [
+    {
+      "text": "Octavia.",
+      "start": 17118,
+      "end": 27134
+    },
+    {
+      "text": "Octavia, turn on the living room.",
+      "start": 47629,
+      "end": 78942
+    }
+  ],
+  "name_twice_then_request": [
+    {
+      "text": "Octavia.",
+      "start": 19523,
+      "end": 29371
+    },
+    {
+      "text": "Octavia.",
+      "start": 49838,
+      "end": 59462
+    },
+    {
+      "text": "Turn on the living room.",
+      "start": 78571,
+      "end": 96825
+    }
+  ],
+  "garbled": [
+    {
+      "text": "Octavia, turn on the mmhm.",
+      "start": 17089,
+      "end": 51366
+    }
+  ],
+  "talk_about": [
+    {
+      "text": "Did Octavia turn the lights off?",
+      "start": 16924,
+      "end": 44559
+    }
+  ],
+  "sounds_like": [
+    {
+      "text": "Ottavia, turn on the living room.",
+      "start": 16924,
+      "end": 48579
+    }
+  ],
+  "switch_on": [
+    {
+      "text": "Octavia, switch on the living room.",
+      "start": 16974,
+      "end": 51168
+    }
+  ],
+  "two_requests_apart": [
+    {
+      "text": "Octavia, turn on the living room.",
+      "start": 17117,
+      "end": 48789
+    },
+    {
+      "text": "Octavia, turn off the kitchen.",
+      "start": 94073,
+      "end": 121491
+    }
+  ],
+  "two_requests": [
+    {
+      "text": "Octavia, turn on the living room.",
+      "start": 17008,
+      "end": 48579
+    },
+    {
+      "text": "Octavia, turn off the kitchen.",
+      "start": 66619,
+      "end": 93842
+    }
+  ],
+  "name_then_request_named_last": [
+    {
+      "text": "Octavia.",
+      "start": 17118,
+      "end": 27134
+    },
+    {
+      "text": "Turn on the living room, Octavia.",
+      "start": 60002,
+      "end": 89092
+    }
+  ]
+}

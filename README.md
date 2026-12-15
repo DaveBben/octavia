@@ -17,8 +17,11 @@ uv run pre-commit install
 ## Run it
 
 ```bash
-uv run octavia
+OCTAVIA_HA_TOKEN=<long-lived token> uv run octavia [path/to/octavia.toml]
 ```
+
+With no path it reads `octavia.toml` in the working folder. On a development machine, set `log_dir` in it to a folder you can write, such as `log`; the default, `/var/lib/octavia/log`, is the server's.
+SIGINT or SIGTERM stops it cleanly.
 
 ## Run the checks
 

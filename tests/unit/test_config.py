@@ -22,6 +22,7 @@ def test_example_file_loads_with_the_specs_values(
     assert c.audio_sink == "octavia-speaker"
     assert c.wake_threshold == 0.5
     assert c.switch_timeout_s == 3.0
+    assert c.echo_tail_ms == 300
     assert c.log_dir == Path("/var/lib/octavia/log")
     assert c.ha_token == "tok-1"
 
@@ -36,6 +37,7 @@ def test_values_come_from_the_file_and_token_from_the_environment(
         'ha_url = "ws://h:1/ws"\nnotify_service = "notify.x"\nspeaker_area_id = "den"\n'
         'llm_url = "http://l/v1"\nmodel = "m"\nstt_url = "ws://s:2/stt"\naudio_source = "src"\naudio_sink = "snk"\n'
         'wake_threshold = 0.7\nswitch_timeout_s = 2.5\nlog_dir = "/var/l"\n'
+        "echo_tail_ms = 450\n"
     )
     c = load(f)
     assert c == Config(
@@ -49,6 +51,7 @@ def test_values_come_from_the_file_and_token_from_the_environment(
         audio_sink="snk",
         wake_threshold=0.7,
         switch_timeout_s=2.5,
+        echo_tail_ms=450,
         log_dir=Path("/var/l"),
         ha_token="s3cret",
     )

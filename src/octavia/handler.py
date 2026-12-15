@@ -122,16 +122,21 @@ class Handler:
     clock: Callable[[], float] = field(default=time.monotonic)  # the listener's clock
     wall: Callable[[], datetime] = field(default=_now)
     _ended_at: float = field(init=False, default=0.0)  # the last word of this request
+    # The last word a follow-up took: an utterance woken or ended by then is in it.
+    _taken_until: float = field(init=False, default=float("-inf"))
 
     async def run(self, queue: asyncio.Queue[Utterance]) -> None:
         """Handle the utterances in the queue, one at a time, for ever (AC-20)."""
         while True:
             utt = await queue.get()
             try:
-                await self.handle(utt)
+                if min(utt.detected_at, utt.ended_at) > self._taken_until:
+                    await self.handle(utt)
             except Exception:
                 # Only the request in flight is lost, never the ones after it.
                 logger.exception("the request failed")
+            finally:
+                queue.task_done()
 
     async def handle(self, utt: Utterance) -> Outcome:
         """Act on one utterance, play its one reply, and log it."""
@@ -163,6 +168,9 @@ class Handler:
             entry.ms["total"] = _ms(self.clock() - self._ended_at)
 
     async def _decide(self, utt: Utterance, entry: RequestLog) -> Outcome:
+        if not len(utt.audio):
+            entry.addressed = False  # all of it was Octavia's own reply (AC-20)
+            return None
         try:
             transcript = await self._timed(
                 entry, "stt", self.transcriber.transcribe(utt.audio)
@@ -182,6 +190,8 @@ class Handler:
                 entry.transcript = transcript
                 if _BARE_NAME.fullmatch(transcript):
                     return Phrase.DIDNT_CATCH
+                # Taken only once it holds a request: else its copy is still done.
+                self._taken_until = more.ended_at
             # Taken together: the registry may be read while the model thinks.
             registry, read = self.lights.registry, self.lights.registry_read
             intents = rules.parse(transcript, registry)

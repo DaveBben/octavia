@@ -46,9 +46,8 @@ class AudioIn:
 class Player:
     def __init__(self, sink: str) -> None:
         self._sink = sink
-        # The wake detector reads these to ignore Octavia's own voice.
-        self.playing = False
-        self.ended_at = float("-inf")
+        self.playing = False  # the listener drops what the mic hears meanwhile
+        self.ended_at = float("-inf")  # the listener counts echo_tail_ms from it
 
     async def play(self, wav: Path) -> None:
         with wave.open(str(wav), "rb") as file:
