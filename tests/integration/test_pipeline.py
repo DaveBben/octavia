@@ -806,6 +806,8 @@ class PacedPlayer(FakePlayer):
         asyncio.run_coroutine_threadsafe(self._sound(echo), self._loop).result(5)
 
     async def _sound(self, echo: Frame) -> None:
+        if self.audio.reply_at is not None:
+            await self.audio.until(self.audio.reply_at)  # a fast handler waits for it
         start = self.audio.now
         self.audio.echo = np.concatenate([np.zeros(self.audio.late, np.int16), echo])
         self.audio.awaiting_end = True
@@ -870,6 +872,7 @@ async def test_a_name_said_while_the_first_request_is_still_switching_is_not_dro
         "Octavia, turn on the living room.",
         "Octavia, turn off the kitchen.",
     ]
+    assert audio.under_reply, "the mic heard no reply: the next line proves nothing"
     assert reply_heard_by_stt(audio, speech) == []
 
 
@@ -943,6 +946,148 @@ async def test_cancelled_from_outside_it_passes_the_cancel_on_and_closes_home_as
 
     assert isinstance(results[0], asyncio.CancelledError)
     assert lights.closed
+
+
+@dataclass
+class StuckLights(FakeLights):
+    """Home Assistant that never answers the first connection attempt."""
+
+    connecting: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def connect(self) -> None:
+        self.connecting.set()
+        await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize(
+    ("sig", "default"),
+    [
+        (signal.SIGTERM, signal.SIG_DFL),
+        (signal.SIGINT, signal.default_int_handler),
+    ],
+)
+async def test_a_stop_signal_while_connecting_to_home_assistant_ends_it_cleanly(
+    config: Config, sig: signal.Signals, default: object
+) -> None:
+    lights = StuckLights(states(living_room="off", kitchen="off"))
+    interpreter = Interpreter(
+        LLM_URL, config.model, transport=httpx.MockTransport(FakeModel("ok").handle)
+    )
+    outside = Outside(
+        ClipAudio("turn_on", endless=True),
+        FakePlayer(),
+        Transcriber("ws://127.0.0.1:9/"),
+        interpreter,
+        lights,
+    )
+    running = asyncio.create_task(run(config, outside))
+    try:
+        await asyncio.wait_for(lights.connecting.wait(), 5)
+        # Only once it is caught: the default would end the test run itself.
+        assert signal.getsignal(sig) is not default
+        os.kill(os.getpid(), sig)
+        async with asyncio.timeout(5):
+            await running
+    finally:
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+        await interpreter.aclose()
+
+    assert lights.closed
+    assert signal.getsignal(sig) is default
+
+
+async def test_cancelled_while_connecting_to_home_assistant_it_still_closes_it(
+    config: Config,
+) -> None:
+    lights = StuckLights(states(living_room="off", kitchen="off"))
+    interpreter = Interpreter(
+        LLM_URL, config.model, transport=httpx.MockTransport(FakeModel("ok").handle)
+    )
+    outside = Outside(
+        ClipAudio("turn_on", endless=True),
+        FakePlayer(),
+        Transcriber("ws://127.0.0.1:9/"),
+        interpreter,
+        lights,
+    )
+    running = asyncio.create_task(run(config, outside))
+    try:
+        await asyncio.wait_for(lights.connecting.wait(), 5)
+        running.cancel()
+        results = await asyncio.gather(running, return_exceptions=True)
+    finally:
+        await interpreter.aclose()
+
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert lights.closed
+
+
+class SlowToStopPlayer(FakePlayer):
+    """A reply that, once stopped, takes until `release` to let go of the speaker."""
+
+    def __init__(self, done: list[str]) -> None:
+        super().__init__()
+        self.done = done
+        self.stopping = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def play(self, wav: Path) -> None:
+        await super().play(wav)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.stopping.set()
+            await self.release.wait()
+            self.done.append("speaker let go")
+            raise
+
+
+@dataclass
+class ClosingLights(FakeLights):
+    done: list[str] = field(default_factory=list)
+
+    async def aclose(self) -> None:
+        await super().aclose()
+        self.done.append("Home Assistant closed")
+
+
+async def test_a_second_stop_signal_still_lets_the_reply_stop_before_home_assistant_closes(
+    config: Config,
+) -> None:
+    lights = ClosingLights(states(living_room="off", kitchen="off"))
+    player = SlowToStopPlayer(lights.done)
+    interpreter = Interpreter(
+        LLM_URL, config.model, transport=httpx.MockTransport(FakeModel("ok").handle)
+    )
+    speech = FakeSpeechToText("turn_on", "ok")
+    async with serve(speech.handle, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        outside = Outside(
+            ClipAudio("turn_on", endless=True),
+            player,
+            Transcriber(f"ws://127.0.0.1:{port}/"),
+            interpreter,
+            lights,
+        )
+        running = asyncio.create_task(run(config, outside))
+        try:
+            await asyncio.wait_for(player.replied.wait(), 5)
+            assert signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL
+            os.kill(os.getpid(), signal.SIGTERM)
+            await asyncio.wait_for(player.stopping.wait(), 5)
+            os.kill(os.getpid(), signal.SIGTERM)
+            for _ in range(20):  # loop turns, not time: the second signal is handled
+                await asyncio.sleep(0)
+            player.release.set()
+            async with asyncio.timeout(5):
+                await running
+        finally:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+            await interpreter.aclose()
+
+    assert lights.done == ["speaker let go", "Home Assistant closed"]
 
 
 async def run_once(
@@ -1047,6 +1192,7 @@ async def test_a_name_said_over_a_reply_is_dropped_and_logged_as_rejected(
     assert outside.lights.states == states(living_room="on", kitchen="on")
     assert outside.player.played == ["success"]
     assert speech.sent[0] == "Octavia, turn on the living room."
+    assert audio.under_reply, "the mic heard no reply: the next line proves nothing"
     assert reply_heard_by_stt(audio, speech) == []
     # Nor any frame said before the reply: the second request from 4.16 s to it.
     first, last = -(-66_619 // FRAME_SAMPLES), round(player.replies[0][0] / 0.08)
@@ -1086,6 +1232,7 @@ async def test_a_name_said_after_a_reply_ends_is_done_without_the_reply(
         "Octavia, turn on the living room.",
         "Octavia, turn off the kitchen.",
     ]
+    assert audio.under_reply, "the mic heard no reply: the next line proves nothing"
     assert reply_heard_by_stt(audio, speech) == []
 
 
@@ -1110,4 +1257,5 @@ async def test_a_reply_whose_tail_reaches_the_mic_late_does_not_reach_stt(
         "Octavia, turn on the living room.",
         "Octavia, turn off the kitchen.",
     ]
+    assert audio.under_reply, "the mic heard no reply: the next line proves nothing"
     assert reply_heard_by_stt(audio, speech) == []

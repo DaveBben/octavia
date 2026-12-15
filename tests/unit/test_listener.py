@@ -691,6 +691,20 @@ async def test_a_hit_on_a_reply_with_nothing_said_after_it_gives_empty_audio(
 
 
 @pytest.mark.anyio
+async def test_a_hit_on_a_short_reply_with_quiet_after_it_gives_empty_audio(
+    clock: FakeClock,
+) -> None:
+    # The detector fires on the reply's last frame (13); the 7 quiet frames that
+    # end it are the room's, not the reply's: still nothing was said.
+    heard = replying_stream(60, set(), [13], set(range(10, 14)), clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [[]]
+    assert found[0].detected_at == found[0].ended_at == START + 13 * FRAME_S
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("replying", "kept"),
     [
