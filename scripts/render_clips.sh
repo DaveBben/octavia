@@ -19,6 +19,7 @@ voice=en_US-lessac-medium
 url=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium
 out=${1:-tests/fixtures/clips}
 tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 
 curl -fsSL -o "$tmp/$voice.onnx" "$url/$voice.onnx"
 curl -fsSL -o "$tmp/$voice.onnx.json" "$url/$voice.onnx.json"
