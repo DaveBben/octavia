@@ -691,17 +691,33 @@ async def test_a_hit_on_a_reply_with_nothing_said_after_it_gives_empty_audio(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "talk", [set(), spans(range(2, 10))], ids=["silence_before", "talk_before"]
+)
 async def test_a_hit_on_a_short_reply_with_quiet_after_it_gives_empty_audio(
-    clock: FakeClock,
+    clock: FakeClock, talk: set[int]
 ) -> None:
     # The detector fires on the reply's last frame (13); the 7 quiet frames that
-    # end it are the room's, not the reply's: still nothing was said.
-    heard = replying_stream(60, set(), [13], set(range(10, 14)), clock)
+    # end it are the room's, not the reply's: still nothing was said after it.
+    heard = replying_stream(60, talk, [13], set(range(10, 14)), clock)
 
     found = await collect(heard)
 
     assert [numbers(u.audio) for u in found] == [[]]
     assert found[0].detected_at == found[0].ended_at == START + 13 * FRAME_S
+
+
+# already passing: guards that only a reply makes a speechless hit empty; with no
+# reply it still goes to speech to text, as before the echo rule.
+@pytest.mark.anyio
+async def test_a_hit_with_no_speech_and_no_reply_still_sends_a_frame(
+    clock: FakeClock,
+) -> None:
+    heard = replying_stream(60, set(), [13], set(), clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [[13]]
 
 
 @pytest.mark.anyio
