@@ -73,11 +73,20 @@ async def run(config: Config, outside: Outside) -> None:
         heard.follow_up,
         config.speaker_area_id,
     )
-    await outside.ha.connect()
-    serving = asyncio.ensure_future(_serve(heard, handler))
+
+    async def connect_and_serve() -> None:
+        await outside.ha.connect()
+        await _serve(heard, handler)
+
+    serving = asyncio.ensure_future(connect_and_serve())
+
+    def stop() -> None:
+        if not serving.cancelling():  # a second signal must not cut the stop short
+            serving.cancel()
+
     loop = asyncio.get_running_loop()
     for sig in _STOP:
-        loop.add_signal_handler(sig, serving.cancel)
+        loop.add_signal_handler(sig, stop)
     try:
         await serving
     except asyncio.CancelledError:
