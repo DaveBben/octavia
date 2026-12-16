@@ -212,8 +212,9 @@ class Handler:
                 entry, "stt", self.transcriber.transcribe(utt.audio)
             )
             entry.addressed = addressed(transcript)
-            # A bare name's request is still to be transcribed: counted once it is.
-            if not _BARE_NAME.fullmatch(transcript):
+            # A bare name's request is still to come: counted once it is transcribed,
+            # or once none comes.
+            if not (entry.addressed and _BARE_NAME.fullmatch(transcript)):
                 self._count("speech-to-text", failed=False)
             if not entry.addressed:
                 return None  # a sound like the name, not the name (AC-5, AC-6)
