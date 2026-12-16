@@ -159,21 +159,24 @@ ignore_missing_imports = true
 #   areas.py       Spoken name -> area. Imports registry.
 #   gate.py        The "octavia" word check. Imports nothing first-party.
 #   config.py      Loads octavia.toml. Imports nothing first-party.
-#   audio.py       Mic frames in, WAV out, via sounddevice. Imports nothing first-party.
+#   audio.py       Mic frames in, WAV out, via sounddevice; watches the mic for
+#                  lost room audio. Imports nothing first-party.
 #   wake.py        The wake word detector. Imports audio.
 #   listener.py    Wake word + VAD -> utterances; iterating it is the one loop
 #                  that reads the mic. Imports audio, wake.
 #   stt.py         Utterance audio -> text, over the AI server's websocket.
 #                  Imports exceptions.
-#   ha.py          Home Assistant client: reads the registry, switches lights.
+#   ha.py          Home Assistant client: reads the registry, switches lights,
+#                  sends the owner's alerts through notify_service.
 #                  Imports exceptions, registry.
 #   intent.py      Transcript -> intents, by the language model. Imports exceptions.
 #   rules.py       Plain requests -> intents, without the model. Imports intent,
 #                  registry.
 #   phrases.py     The reply phrases and their WAVs. Imports nothing first-party.
 #   log.py         The request log, JSONL by day. Imports nothing first-party.
-#   handler.py     One request at a time, from utterance to reply and log line.
-#                  Imports listener, gate, rules, intent, areas, ha, phrases, log,
+#   handler.py     One request at a time, from utterance to reply and log line;
+#                  counts Home Assistant and model failures in a row, and sends
+#                  alerts in the background (Alerts). Imports listener, gate, rules, intent, areas, ha, phrases, log,
 #                  registry, exceptions; the others only through small protocols.
 #
 # Allowed dependencies, and nothing else:
