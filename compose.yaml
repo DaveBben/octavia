@@ -12,12 +12,14 @@ services:
     environment:
       PULSE_SERVER: unix:/run/pulse/native
     # The socket's folder, not the socket, so a restarted PipeWire's new socket
-    # is seen. create_host_path: false, so a missing folder stops the start
-    # instead of Docker making a root-owned one in its place.
+    # is seen; read-only, so Octavia can connect but not remove or replace it.
+    # create_host_path: false, so a missing folder stops the start instead of
+    # Docker making a root-owned one in its place.
     volumes:
       - type: bind
         source: /run/user/1000/pulse
         target: /run/pulse
+        read_only: true
         bind: { create_host_path: false }
       - type: bind
         source: /var/lib/octavia/log
