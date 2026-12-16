@@ -211,19 +211,23 @@ class Handler:
             transcript = await self._timed(
                 entry, "stt", self.transcriber.transcribe(utt.audio)
             )
-            self._count("speech-to-text", failed=False)
             entry.addressed = addressed(transcript)
+            # A bare name's request is still to be transcribed: counted once it is.
+            if not _BARE_NAME.fullmatch(transcript):
+                self._count("speech-to-text", failed=False)
             if not entry.addressed:
                 return None  # a sound like the name, not the name (AC-5, AC-6)
             entry.transcript = transcript
             if _BARE_NAME.fullmatch(transcript):
                 more = await self.follow_up(utt)
                 if more is None:
+                    self._count("speech-to-text", failed=False)
                     return Phrase.DIDNT_CATCH
                 self._heard(more, entry)
                 transcript = await self._timed(
                     entry, "stt", self.transcriber.transcribe(more.audio)
                 )
+                self._count("speech-to-text", failed=False)
                 entry.transcript = transcript
                 if _BARE_NAME.fullmatch(transcript):
                     return Phrase.DIDNT_CATCH
