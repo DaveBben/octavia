@@ -15,9 +15,10 @@ def test_example_file_loads_with_the_specs_values(
     assert c.ha_url == "ws://homeassistant.local:8123/api/websocket"
     assert c.notify_service == "notify.mobile_app_daves_phone"
     assert c.speaker_area_id == "living_room"
-    assert c.llm_url == "http://ai-server.internal:8080/v1"
+    # The AI server by IP: the container has no mDNS (owner, 2026-12-15).
+    assert c.llm_url == "http://192.168.1.16:8080/v1"
     assert c.model == "qwen3-4b"
-    assert c.stt_url == "ws://ai-server.internal:8090/v1/audio/transcriptions/realtime"
+    assert c.stt_url == "ws://192.168.1.16:8090/v1/audio/transcriptions/realtime"
     assert c.audio_source == "octavia-mic"
     assert c.audio_sink == "octavia-speaker"
     assert c.wake_threshold == 0.5
