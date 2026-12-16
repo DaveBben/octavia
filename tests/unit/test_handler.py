@@ -1470,16 +1470,56 @@ async def test_decided_myself_home_assistant_and_the_model_are_counted_apart() -
     assert sent == []
 
 
-# Passes on the stub: fails a build that counts speech-to-text as the model.
-@pytest.mark.anyio
-async def test_open_question_speech_to_text_failing_sends_no_alert() -> None:
-    # The spec names Home Assistant and the model; speech-to-text is its own step.
-    w, sent = alerting([TranscriptionError("down")] * 4)
+STT_ALERT = "Octavia: speech-to-text failed 3 requests in a row."
 
-    await handle_all(w, 4)
+
+@pytest.mark.anyio
+async def test_speech_to_text_failing_3_requests_in_a_row_sends_one_alert() -> None:
+    # An AI server that is down fails here first, before the model is asked.
+    w, sent = alerting([TranscriptionError("down")] * 5)
+
+    await handle_all(w, 2)
+    assert sent == []
+    await w.handler.handle(utterance())
+    assert sent == [STT_ALERT]
+
+    await handle_all(w, 2)
+    assert sent == [STT_ALERT]
+    assert w.said() == ["couldnt.wav"] * 5
+
+
+# Passes before the change: fails a build that counts speech-to-text failures in total.
+@pytest.mark.anyio
+async def test_speech_to_text_working_between_failures_starts_its_count_again() -> None:
+    down = TranscriptionError("down")
+    w, sent = alerting([down, down, PLAIN, down, down])
+
+    await handle_all(w, 5)
 
     assert sent == []
-    assert w.said() == ["couldnt.wav"] * 4
+
+
+@pytest.mark.anyio
+async def test_speech_to_text_back_then_down_for_3_more_requests_alerts_again() -> None:
+    down = TranscriptionError("down")
+    w, sent = alerting([down, down, down, NOT_FOR_US, down, down, down])
+
+    await handle_all(w, 7)
+
+    assert sent == [STT_ALERT, STT_ALERT]
+
+
+# Passes before the change: fails a build that counts speech-to-text as the model.
+@pytest.mark.anyio
+async def test_speech_to_text_and_the_model_are_counted_apart() -> None:
+    down = TranscriptionError("down")
+    w, sent = alerting(
+        [FANCY, FANCY, down, down], model={FANCY: ModelUnavailableError("down")}
+    )
+
+    await handle_all(w, 4)  # the model twice, then speech-to-text twice
+
+    assert sent == []
 
 
 # Passes on the stub: fails a build that counts each failed call, not each request.
