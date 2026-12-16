@@ -1311,3 +1311,184 @@ async def test_the_name_said_again_after_a_bare_name_says_didnt_catch(
     assert await w.handler.handle(utterance(1)) == "didnt_catch"
     assert w.interpreter.asked == []
     assert w.lights.calls == []
+
+
+# --- Alerting (Observability): Home Assistant or the model failing 3 in a row ---
+
+HA_ALERT = "Octavia: Home Assistant failed 3 requests in a row."
+MODEL_ALERT = "Octavia: the model failed 3 requests in a row."
+PLAIN = "Octavia, turn on the living room"  # the rules read it: no model
+FANCY = "Octavia, could you get the living room going"  # only the model reads it
+NOT_FOR_US = "Olivia, turn on the living room"  # rejected by the gate
+
+
+def alerting(
+    transcripts: list[str | Exception], **kwargs: Any
+) -> tuple[World, list[str]]:
+    w = world(transcripts, **kwargs)
+    sent: list[str] = []
+    w.handler.alert = sent.append
+    return w, sent
+
+
+async def handle_all(w: World, n: int) -> list[Any]:
+    return [await w.handler.handle(utterance(i)) for i in range(n)]
+
+
+@pytest.mark.anyio
+async def test_home_assistant_failing_3_requests_in_a_row_sends_one_alert() -> None:
+    w, sent = alerting([PLAIN] * 5, reachable=False)
+
+    await handle_all(w, 2)
+    assert sent == []
+    await w.handler.handle(utterance())
+    assert sent == [HA_ALERT]
+
+    await handle_all(w, 2)
+    assert sent == [HA_ALERT]  # one per incident, not one per failure
+    assert w.said() == ["cant_reach_ha.wav"] * 5
+
+
+# Passes on the stub: fails a build that counts failures in total, not in a row.
+@pytest.mark.anyio
+async def test_home_assistant_working_between_failures_starts_the_count_again() -> None:
+    w, sent = alerting([PLAIN] * 5, down_from_call=1)
+
+    await handle_all(w, 2)
+    w.lights.down_from_call = None  # back
+    await w.handler.handle(utterance())
+    w.lights.down_from_call = 1  # down again
+    await handle_all(w, 2)
+
+    assert sent == []
+
+
+@pytest.mark.anyio
+async def test_home_assistant_back_then_down_for_3_more_requests_alerts_again() -> None:
+    w, sent = alerting([PLAIN] * 7, down_from_call=1)
+
+    await handle_all(w, 3)
+    w.lights.down_from_call = None
+    await w.handler.handle(utterance())
+    assert sent == [HA_ALERT]
+    w.lights.down_from_call = 1
+    await handle_all(w, 3)
+
+    assert sent == [HA_ALERT, HA_ALERT]
+
+
+@pytest.mark.anyio
+async def test_home_assistant_down_since_boot_counts_as_failing_each_request() -> None:
+    w, sent = alerting(
+        [PLAIN] * 3, registry=Registry(), registry_read=False, reachable=False
+    )
+
+    await handle_all(w, 3)
+
+    assert sent == [HA_ALERT]
+
+
+@pytest.mark.anyio
+async def test_requests_that_never_reach_home_assistant_neither_end_nor_add_to_its_count() -> (
+    None
+):
+    w, sent = alerting(
+        [PLAIN, PLAIN, NOT_FOR_US, "Octavia, turn on the garage", PLAIN, PLAIN],
+        model={"Octavia, turn on the garage": [on("garage")]},
+        reachable=False,
+    )
+
+    await handle_all(w, 4)  # 2 failures, then a rejected hit and an unknown area
+    assert sent == []
+    await w.handler.handle(utterance())
+
+    assert sent == [HA_ALERT]
+
+
+@pytest.mark.anyio
+async def test_the_model_failing_3_requests_in_a_row_sends_one_alert() -> None:
+    w, sent = alerting([FANCY] * 5, model={FANCY: ModelUnavailableError("down")})
+
+    await handle_all(w, 2)
+    assert sent == []
+    await w.handler.handle(utterance())
+    assert sent == [MODEL_ALERT]
+
+    await handle_all(w, 2)
+    assert sent == [MODEL_ALERT]
+    assert w.said() == ["couldnt.wav"] * 5
+
+
+# Passes on the stub: fails a build that never resets the model's count.
+@pytest.mark.anyio
+async def test_the_model_answering_between_failures_starts_its_count_again() -> None:
+    w, sent = alerting(
+        [FANCY, FANCY, FANCY, FANCY, FANCY],
+        model={FANCY: ModelUnavailableError("down")},
+    )
+
+    await handle_all(w, 2)
+    w.interpreter.answers[FANCY] = [on("living room")]
+    await w.handler.handle(utterance())
+    w.interpreter.answers[FANCY] = ModelUnavailableError("down again")
+    await handle_all(w, 2)
+
+    assert sent == []
+
+
+@pytest.mark.anyio
+async def test_a_plain_request_the_model_never_sees_does_not_end_its_count() -> None:
+    w, sent = alerting(
+        [FANCY, FANCY, PLAIN, FANCY], model={FANCY: ModelUnavailableError("down")}
+    )
+
+    await handle_all(w, 4)
+
+    assert sent == [MODEL_ALERT]
+    assert w.said() == ["couldnt.wav", "couldnt.wav", "success.wav", "couldnt.wav"]
+
+
+# Passes on the stub: fails a build with one count for both.
+@pytest.mark.anyio
+async def test_decided_myself_home_assistant_and_the_model_are_counted_apart() -> None:
+    # "Home Assistant or the model fails 3 requests in a row": either one, 3 times.
+    w, sent = alerting(
+        [PLAIN, PLAIN, FANCY, FANCY],
+        model={FANCY: ModelUnavailableError("down")},
+        reachable=False,
+    )
+
+    await handle_all(w, 4)  # Home Assistant twice, then the model twice
+
+    assert sent == []
+
+
+# Passes on the stub: fails a build that counts speech-to-text as the model.
+@pytest.mark.anyio
+async def test_open_question_speech_to_text_failing_sends_no_alert() -> None:
+    # The spec names Home Assistant and the model; speech-to-text is its own step.
+    w, sent = alerting([TranscriptionError("down")] * 4)
+
+    await handle_all(w, 4)
+
+    assert sent == []
+    assert w.said() == ["couldnt.wav"] * 4
+
+
+# Passes on the stub: fails a build that counts each failed call, not each request.
+@pytest.mark.anyio
+async def test_home_assistant_failing_one_area_of_a_request_counts_the_request_once() -> (
+    None
+):
+    # Each request switches two areas; Home Assistant drops from its second call on.
+    said = "Octavia, could you get the living room and the kitchen going"
+    w, sent = alerting(
+        [said] * 2,
+        model={said: [on("living room"), on("kitchen")]},
+        down_from_call=2,
+    )
+
+    await handle_all(w, 2)  # 1 good call, then 3 failed: 2 failed requests
+    assert len(w.lights.calls) == 4
+
+    assert sent == []

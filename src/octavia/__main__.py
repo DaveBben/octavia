@@ -4,6 +4,7 @@ import asyncio
 import os
 import signal
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -32,6 +33,10 @@ class HomeAssistant(Lights, Protocol):
     async def aclose(self) -> None: ...
 
 
+def _no_alert(_message: str) -> None:
+    """Sends nothing."""
+
+
 @dataclass(frozen=True)
 class Outside:
     """What Octavia talks to: the room, the AI server and Home Assistant."""
@@ -41,6 +46,7 @@ class Outside:
     transcriber: Transcriber
     interpreter: Interpreter
     ha: HomeAssistant
+    alert: Callable[[str], None] = _no_alert
 
 
 async def _serve(heard: Utterances, handler: Handler) -> None:

@@ -2,7 +2,7 @@
 
 import asyncio
 import wave
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from time import monotonic
 
@@ -17,9 +17,21 @@ FRAME_SAMPLES = RATE * FRAME_MS // 1000
 Frame = npt.NDArray[np.int16]
 
 
+def _no_alert(_message: str) -> None:
+    """Sends nothing."""
+
+
 class AudioIn:
-    def __init__(self, source: str) -> None:
+    quiet_s = 0.0
+    lost_s = 0.0
+    alert_s = 0.0
+    poll_s = 1.0
+
+    def __init__(
+        self, source: str, *, alert: Callable[[str], None] = _no_alert
+    ) -> None:
         self._source = source
+        self.alert = alert
 
     async def frames(self) -> AsyncIterator[Frame]:
         loop = asyncio.get_running_loop()
@@ -38,7 +50,8 @@ class AudioIn:
             blocksize=FRAME_SAMPLES,
             device=self._source,
             callback=on_block,
-        ):
+        ) as stream:
+            _ = stream.active, self.poll_s  # stub
             while True:
                 yield await queue.get()
 

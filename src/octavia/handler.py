@@ -108,6 +108,21 @@ def _worst(
     return Phrase.SUCCESS
 
 
+class Alerts:
+    """Stub."""
+
+    def __init__(self, send: Callable[[str], Awaitable[None]]) -> None:
+        self._send = send
+
+    def __call__(self, message: str) -> None:
+        """Stub."""
+        _ = self._send, message
+
+
+def _no_alert(_message: str) -> None:
+    """Sends nothing."""
+
+
 @dataclass
 class Handler:
     transcriber: Transcriber
@@ -121,6 +136,7 @@ class Handler:
     phrases_dir: Path = phrases.DIR
     clock: Callable[[], float] = field(default=time.monotonic)  # the listener's clock
     wall: Callable[[], datetime] = field(default=_now)
+    alert: Callable[[str], None] = field(default=_no_alert)
     _ended_at: float = field(init=False, default=0.0)  # the last word of this request
     # The last word a follow-up took: an utterance woken or ended by then is in it.
     _taken_until: float = field(init=False, default=float("-inf"))

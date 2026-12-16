@@ -97,6 +97,9 @@ class HomeAssistant:
         # Here, not in _keep_connected: a task cancelled before it starts runs nothing.
         self._lost()
 
+    async def notify(self, service: str, message: str) -> None:
+        """Stub."""
+
     async def switch(
         self, entity_ids: list[str], state: Literal["on", "off"]
     ) -> SwitchResult:

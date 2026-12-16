@@ -128,6 +128,8 @@ class FakeHA:
         self.late_replies: list[int] = []  # ids of the calls answered after it
         self.refuse_call = False  # does the call, then answers success: false
         self.ignore: set[str] = set()  # command types it never answers
+        # The notify services it has; any other is refused, as the real one does.
+        self.notify_services = {"mobile_app_daves_phone", "family_tablet"}
         self.silent_auth = False  # upgrades the connection, then says nothing
         self.padding = 0  # extra unrelated states in get_states, 400 bytes each
         # (entity, state) changes made just before the next get_states is answered.
@@ -205,7 +207,8 @@ class FakeHA:
             for entity_id, new in self.before_states:
                 await self._set(entity_id, new)
             self.before_states = []
-        if error is None and message["type"] == "call_service":
+        light = message["type"] == "call_service" and message["domain"] == "light"
+        if error is None and light:
             if self.drop_on_call:
                 await ws.close()
                 return
@@ -227,6 +230,9 @@ class FakeHA:
         if message["id"] <= self._last_id.get(ws, 0):  # as the real one refuses
             return "id_reuse"
         self._last_id[ws] = message["id"]
+        if message["type"] == "call_service" and message["domain"] == "notify":
+            known_service = message["service"] in self.notify_services
+            return None if known_service else "service_not_found"
         known = {"subscribe_events", "unsubscribe_events", "get_states", "call_service"}
         if message["type"] in known or message["type"].startswith("config/"):
             return None
@@ -284,6 +290,8 @@ class FakeHA:
 
 def assert_only_lights_were_called_by_entity_id(fake: FakeHA) -> None:
     for call in fake.calls():
+        if call["domain"] == "notify":  # the owner's alerts (owner, 2026-12-15)
+            continue
         assert call["domain"] == "light"
         target = {**call.get("service_data", {}), **call.get("target", {})}
         assert "area_id" not in target
@@ -852,6 +860,76 @@ async def test_a_second_switch_after_the_first_reports_its_own_lights(
 
 
 # --- AC-11: Home Assistant can't be reached ---------------------------------
+
+
+# --- Alerting: one notification through notify_service (Observability) ------
+
+
+def notifications(fake: FakeHA) -> list[tuple[str, str, dict[str, Any]]]:
+    return [
+        (c["domain"], c["service"], c.get("service_data", {}))
+        for c in fake.calls()
+        if c["domain"] == "notify"
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("service", "name"),
+    [
+        ("notify.mobile_app_daves_phone", "mobile_app_daves_phone"),
+        ("notify.family_tablet", "family_tablet"),
+    ],
+)
+async def test_notify_calls_the_configured_notify_service_with_the_message(
+    fake: FakeHA, connect: Connect, service: str, name: str
+) -> None:
+    ha = await connect(fake.url)
+
+    await ha.notify(service, "Octavia: the model failed 3 requests in a row.")
+
+    assert notifications(fake) == [
+        (
+            "notify",
+            name,
+            {"message": "Octavia: the model failed 3 requests in a row."},
+        )
+    ]
+    assert [fake.states[e] for e in LIVING_ROOM] == ["off"] * 4
+
+
+@pytest.mark.anyio
+async def test_notify_with_home_assistant_down_raises_unreachable(
+    fake: FakeHA, connect: Connect
+) -> None:
+    await fake.stop()
+    ha = await connect(fake.url)
+
+    with pytest.raises(HAUnreachableError):
+        await ha.notify("notify.mobile_app_daves_phone", "Octavia: room audio lost.")
+
+
+@pytest.mark.anyio
+async def test_notify_to_a_service_home_assistant_does_not_have_raises_unreachable(
+    fake: FakeHA, connect: Connect
+) -> None:
+    ha = await connect(fake.url)
+
+    with pytest.raises(HAUnreachableError):
+        await ha.notify("notify.mobile_app_old_phone", "Octavia: room audio lost.")
+
+
+@pytest.mark.anyio
+async def test_notify_from_a_home_assistant_that_never_answers_gives_up_after_the_command_timeout(
+    fake: FakeHA, connect: Connect, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(HomeAssistant, "command_timeout_s", COMMAND_TIMEOUT_S)
+    ha = await connect(fake.url)
+    fake.ignore = {"call_service"}
+
+    with pytest.raises(HAUnreachableError):
+        async with asyncio.timeout(COMMAND_TIMEOUT_S * 4):
+            await ha.notify("notify.mobile_app_daves_phone", "Octavia: lost.")
 
 
 # already passing: HAUnreachableError is defined by the stub; this guards that it stays an OctaviaError

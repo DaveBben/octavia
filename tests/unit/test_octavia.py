@@ -1,10 +1,11 @@
 """Tests for octavia."""
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+import sounddevice as sd
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -109,10 +110,18 @@ class Built:
     args: tuple[object, ...]
     kwargs: dict[str, object]
     closed: bool = False
+    notified: list[tuple[str, str]] = field(default_factory=list)
+    notified_once: asyncio.Event = field(default_factory=asyncio.Event)
 
     async def aclose(self) -> None:
         self.closed = True
         await asyncio.sleep(0)
+
+    async def notify(self, service: str, message: str) -> None:
+        """As the Home Assistant client's: sends `message` through `service`."""
+        await asyncio.sleep(0)
+        self.notified.append((service, message))
+        self.notified_once.set()
 
 
 @pytest.mark.usefixtures("restore_root_logging")
@@ -131,7 +140,10 @@ def test_main_builds_each_part_from_the_config_and_closes_the_model_client(
 
     async def fake_run(config: Config, outside: Outside) -> None:
         handed.append(outside)
-        await asyncio.sleep(0)
+        outside.alert("Octavia: a test alert.")
+        ha = next(b for b in built if b.kind == "HAClient")
+        async with asyncio.timeout(0.5):
+            await ha.notified_once.wait()
 
     monkeypatch.setattr("octavia.__main__.run", fake_run)
     monkeypatch.setenv("OCTAVIA_HA_TOKEN", "a-token")
@@ -157,7 +169,12 @@ def test_main_builds_each_part_from_the_config_and_closes_the_model_client(
     assert main([str(path)]) == 0
 
     parts = {b.kind: b for b in built}
-    assert (parts["AudioIn"].args, parts["AudioIn"].kwargs) == (("mic-b",), {})
+    [outside] = handed
+    # The mic watch alerts through the same alert the handler is given.
+    assert (parts["AudioIn"].args, parts["AudioIn"].kwargs) == (
+        ("mic-b",),
+        {"alert": outside.alert},
+    )
     assert (parts["Player"].args, parts["Player"].kwargs) == (("speaker-b",), {})
     assert (parts["SpeechClient"].args, parts["SpeechClient"].kwargs) == (
         ("ws://stt.test:9001/realtime",),
@@ -171,7 +188,6 @@ def test_main_builds_each_part_from_the_config_and_closes_the_model_client(
         ("ws://ha.test:8123/api/websocket", "a-token"),
         {"switch_timeout_s": 1.5},
     )
-    [outside] = handed
     handed_parts: list[object] = [
         outside.audio,
         outside.player,
@@ -187,3 +203,24 @@ def test_main_builds_each_part_from_the_config_and_closes_the_model_client(
         parts["HAClient"],
     ]
     assert parts["ModelClient"].closed
+    # The alert fake_run raised went to the notify service in the config.
+    assert parts["HAClient"].notified == [("notify.test", "Octavia: a test alert.")]
+
+
+# already passing: main() lets run()'s error out, so Python exits with status 1
+# and Docker restarts the container; catching it to return 0 fails this.
+@pytest.mark.usefixtures("restore_root_logging")
+def test_main_ends_with_the_error_when_the_sound_server_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def failing_run(config: Config, outside: Outside) -> None:
+        await asyncio.sleep(0)
+        raise sd.PortAudioError("Error querying device -1")
+
+    monkeypatch.setattr("octavia.__main__.run", failing_run)
+    monkeypatch.setenv("OCTAVIA_HA_TOKEN", "a-token")
+    monkeypatch.setenv("LOG_JSON", "false")
+    path = a_config_file(tmp_path, "ws://ha.test:8123/api/websocket")
+
+    with pytest.raises(sd.PortAudioError):
+        main([str(path)])
