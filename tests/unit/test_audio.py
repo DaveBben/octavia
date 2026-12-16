@@ -522,6 +522,41 @@ async def test_quiet_is_timed_from_when_the_stream_opens_not_from_the_clocks_zer
         await frames.aclose()
 
 
+@pytest.mark.anyio
+async def test_a_stream_that_opens_and_never_gives_a_frame_is_room_audio_lost(
+    input_streams: list[FakeInputStream],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr("octavia.audio.monotonic", lambda: clock[0])
+    lines: list[str] = []
+    logged = asyncio.Event()
+
+    class Lines(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append(record.getMessage())
+            logged.set()
+
+    handler = Lines()
+    logging.getLogger("octavia.audio").addHandler(handler)
+    audio = AudioIn("octavia-mic")
+    audio.poll_s = POLL_S
+    waiting = asyncio.ensure_future(anext(audio.frames()))
+    try:
+        await anyio.lowlevel.checkpoint()
+        assert input_streams, "the source was never opened"
+        clock[0] = 1030.0
+        async with asyncio.timeout(0.5):
+            while "room_audio_lost" not in lines:
+                logged.clear()
+                await logged.wait()
+        assert lines.count("room_audio_lost") == 1
+    finally:
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+        logging.getLogger("octavia.audio").removeHandler(handler)
+
+
 # --- Octavia's own sound server failing: the process ends, Docker restarts it --
 
 
