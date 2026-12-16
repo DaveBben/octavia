@@ -25,7 +25,7 @@ PULSE = ROOT / "tests" / "fixtures" / "pulse"
 # What the running process loads, asked of the image with no network, so a model
 # that is fetched on first use fails here instead of in the home (AC-16).
 OFFLINE_PROBE = """
-import json
+import json, os
 from octavia.__main__ import WAKE_MODEL
 from octavia.phrases import Phrase, wav
 from octavia.wake import WakeDetector
@@ -37,6 +37,8 @@ load_silero_vad(onnx=True)
 print(json.dumps({
     "wake_model": WAKE_MODEL.is_file(),
     "phrases": sorted(p.value for p in Phrase if wav(p).is_file()),
+    # onnxruntime's own switch for its telemetry uploader.
+    "ort_telemetry_off": os.environ.get("ORT_DISABLE_TELEMETRY") == "1",
 }))
 """
 
@@ -103,25 +105,35 @@ def last_json(ran: subprocess.CompletedProcess[str]) -> dict[str, Any]:
     return result
 
 
+def mount(service: dict[str, Any], source: str) -> dict[str, Any]:
+    """How compose.yaml mounts the host path `source` in the container."""
+    mounts = [v for v in service["volumes"] if v["source"] == source]
+    assert len(mounts) == 1, service["volumes"]
+    found: dict[str, Any] = mounts[0]
+    return found
+
+
 def target(service: dict[str, Any], source: str) -> str:
-    """Where compose.yaml mounts the host path `source` in the container."""
-    targets = [v["target"] for v in service["volumes"] if v["source"] == source]
-    assert len(targets) == 1, service["volumes"]
-    return str(targets[0])
+    return str(mount(service, source)["target"])
 
 
 @pytest.fixture(scope="module")
-def service(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+def service() -> dict[str, Any]:
     """compose.yaml's octavia service, as docker compose reads it.
 
-    The override drops env_file only, which names /opt/octavia/.env on the box.
+    --no-env-resolution: it names env_file without reading /opt/octavia/.env,
+    which is only on the box.
     """
-    override = tmp_path_factory.mktemp("compose") / "override.yaml"
-    override.write_text("services:\n  octavia:\n    env_file: !reset []\n")
     ran = subprocess.run(
-        ["/usr/bin/env", "sh", "-ec", "docker compose config --format json"],
+        [
+            "/usr/bin/env",
+            "sh",
+            "-ec",
+            "docker compose config --no-interpolate --no-env-resolution --format json",
+        ],
         cwd=ROOT,
-        env={**os.environ, "COMPOSE_FILE": f"compose.yaml:{override}"},
+        # compose resolves ./octavia.toml from PWD, which may be a symlinked path.
+        env={**os.environ, "PWD": str(ROOT)},
         capture_output=True,
         text=True,
         check=False,
@@ -210,10 +222,26 @@ def test_compose_restarts_octavia_without_a_gpu_and_mounts_what_it_reads(
     config = tomllib.loads((ROOT / "octavia.toml").read_text())
 
     assert service["restart"] == "unless-stopped"
-    assert "deploy" not in service  # where compose would ask for a GPU
-    assert target(service, config["log_dir"]) == config["log_dir"]
+    # Where compose would ask for a GPU, or change what the image runs.
+    assert not {"deploy", "gpus", "runtime", "devices"} & service.keys()
+    assert not {"command", "entrypoint", "working_dir"} & service.keys()
+    assert service["env_file"] == [{"path": "/opt/octavia/.env", "required": True}]
+    assert service["logging"] == {
+        "driver": "json-file",
+        "options": {"max-size": "10m", "max-file": "3"},
+    }
+
+    log = mount(service, config["log_dir"])
+    assert log["target"] == config["log_dir"]
+    assert not log.get("read_only", False)  # Octavia writes the request log
+    assert log["bind"]["create_host_path"] is False
+
+    pulse = mount(service, "/run/user/1000/pulse")
     socket = service["environment"]["PULSE_SERVER"].removeprefix("unix:")
-    assert socket == target(service, "/run/user/1000/pulse") + "/native"
+    assert socket == pulse["target"] + "/native"
+    # Octavia only connects; it must not remove or replace the host's socket.
+    assert pulse.get("read_only") is True, pulse
+    assert pulse["bind"]["create_host_path"] is False
 
 
 def test_the_image_reads_octavia_toml_where_compose_mounts_it(
@@ -268,6 +296,7 @@ def test_the_image_finds_its_assets_and_models_with_no_network(
             "some_lights",
             "success",
         ],
+        "ort_telemetry_off": True,
     }
 
 
@@ -283,7 +312,7 @@ def test_the_mic_hears_the_room_and_the_speaker_plays_into_it(
             "-ec",
             """
             docker run --rm -i --user "$AS_USER" --env "PULSE_SERVER=$PULSE_SERVER" \
-                --mount "type=volume,src=$PULSE,dst=$SOCKET_DIR" \
+                --mount "type=volume,src=$PULSE,dst=$SOCKET_DIR,readonly" \
                 -v "$TOML:$TOML_TARGET:ro" "$IMAGE" python -
             """,
         ],
