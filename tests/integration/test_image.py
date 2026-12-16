@@ -1,16 +1,21 @@
-"""The Docker image (spec §6 Deployment, D6): built from the repository's Dockerfile.
+"""The Docker image and compose.yaml (spec §6 Deployment, D6).
 
 Opt-in, since a build fetches several GB of wheels: OCTAVIA_IMAGE_TEST=1 uv run
 pytest tests/integration/test_image.py. Needs a running Docker daemon.
 
-Each command is a literal list run by /usr/bin/env, so nothing in it is input.
+Each command is a literal shell script, with its values in the environment, so
+nothing in a command is input. Names carry a per-run suffix, so two runs at once
+do not share an image, container or volume.
 """
 
 import json
 import os
 import subprocess
+import tomllib
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -35,34 +40,49 @@ print(json.dumps({
 }))
 """
 
-# Octavia's own AudioIn and Player, by octavia.toml's device names: plays the
-# success phrase to octavia-speaker while reading octavia-mic, and prints the
-# loudest sample heard and the loudest in the WAV.
+# Octavia's own AudioIn and Player, by octavia.toml's device names. Prints the
+# loudest sample octavia-mic heard before anything was played, the loudest from
+# the start of the success phrase on octavia-speaker to about a second after it,
+# and the loudest in the phrase's WAV.
 DEVICE_PROBE = """
-import asyncio, json, wave
+import asyncio, json, tomllib, wave
 import numpy as np
 from octavia.audio import AudioIn, Player
 from octavia.phrases import Phrase, wav
 
+config = tomllib.loads(open("/app/octavia.toml").read())
+BEFORE, AFTER = 6, 12  # frames of the mic's own audio
+
+def peak(samples):
+    return int(np.abs(samples.astype(np.int32)).max())
+
 async def main():
-    heard, listening, after = [], asyncio.Event(), []
+    heard, enough = [], asyncio.Event()
+    stop_at = []
     async def hear():
-        async for frame in AudioIn("octavia-mic").frames():
-            heard.append(int(np.abs(frame.astype(np.int32)).max()))
-            listening.set()
-            if after and len(heard) >= after[0]:
+        async for frame in AudioIn(config["audio_source"]).frames():
+            heard.append(peak(frame))
+            if len(heard) == BEFORE or (stop_at and len(heard) >= stop_at[0]):
+                enough.set()
+            if stop_at and len(heard) >= stop_at[0]:
                 return
     hearing = asyncio.create_task(hear())
-    # A mic that will not open ends `hearing` with its error, not a wait forever.
-    await asyncio.wait({hearing, asyncio.create_task(listening.wait())}, return_when=asyncio.FIRST_COMPLETED)
-    if hearing.done():
-        hearing.result()
-    await Player("octavia-speaker").play(wav(Phrase.SUCCESS))
-    after.append(len(heard) + 12)  # about a second more of the mic's own audio
+    async def until_enough():
+        # A mic that will not open ends `hearing` with its error, not a wait forever.
+        waiting = asyncio.create_task(enough.wait())
+        await asyncio.wait({hearing, waiting}, return_when=asyncio.FIRST_COMPLETED)
+        if hearing.done() and not enough.is_set():
+            hearing.result()
+        enough.clear()
+    await until_enough()
+    room = max(heard)
+    started = len(heard)
+    await Player(config["audio_sink"]).play(wav(Phrase.SUCCESS))
+    stop_at.append(len(heard) + AFTER)
     await hearing
     with wave.open(str(wav(Phrase.SUCCESS))) as w:
         played = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
-    print(json.dumps({"heard": max(heard), "played": int(np.abs(played.astype(np.int32)).max())}))
+    print(json.dumps({"room": room, "heard": max(heard[started:]), "played": peak(played)}))
 
 asyncio.run(main())
 """
@@ -77,26 +97,75 @@ pytestmark = [
 ]
 
 
-def last_json(ran: subprocess.CompletedProcess[str]) -> object:
+def last_json(ran: subprocess.CompletedProcess[str]) -> dict[str, Any]:
     assert ran.returncode == 0, ran.stderr[-3000:]
-    return json.loads(ran.stdout.strip().splitlines()[-1])
+    result: dict[str, Any] = json.loads(ran.stdout.strip().splitlines()[-1])
+    return result
+
+
+def target(service: dict[str, Any], source: str) -> str:
+    """Where compose.yaml mounts the host path `source` in the container."""
+    targets = [v["target"] for v in service["volumes"] if v["source"] == source]
+    assert len(targets) == 1, service["volumes"]
+    return str(targets[0])
 
 
 @pytest.fixture(scope="module")
-def image() -> None:
-    built = subprocess.run(
-        ["/usr/bin/env", "docker", "build", "-t", "octavia:test", "."],
+def service(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    """compose.yaml's octavia service, as docker compose reads it.
+
+    The override drops env_file only, which names /opt/octavia/.env on the box.
+    """
+    override = tmp_path_factory.mktemp("compose") / "override.yaml"
+    override.write_text("services:\n  octavia:\n    env_file: !reset []\n")
+    ran = subprocess.run(
+        ["/usr/bin/env", "sh", "-ec", "docker compose config --format json"],
         cwd=ROOT,
+        env={**os.environ, "COMPOSE_FILE": f"compose.yaml:{override}"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ran.returncode == 0, ran.stderr[-3000:]
+    octavia: dict[str, Any] = json.loads(ran.stdout)["services"]["octavia"]
+    return octavia
+
+
+@pytest.fixture(scope="module")
+def env(service: dict[str, Any]) -> Iterator[dict[str, str]]:
+    """The values each command reads, with the image built as IMAGE."""
+    run = uuid.uuid4().hex[:8]
+    values = {
+        **os.environ,
+        "IMAGE": f"octavia-test-{run}",
+        "PULSE": f"octavia-test-pulse-{run}",
+        "AS_USER": service["user"],
+        "PULSE_SERVER": service["environment"]["PULSE_SERVER"],
+        "SOCKET_DIR": target(service, "/run/user/1000/pulse"),
+        "TOML": str(ROOT / "octavia.toml"),
+        "TOML_TARGET": target(service, str(ROOT / "octavia.toml")),
+    }
+    built = subprocess.run(
+        ["/usr/bin/env", "sh", "-ec", 'docker build -t "$IMAGE" .'],
+        cwd=ROOT,
+        env=values,
         capture_output=True,
         text=True,
         check=False,
     )
     assert built.returncode == 0, built.stderr[-3000:]
+    yield values
+    subprocess.run(
+        ["/usr/bin/env", "sh", "-c", 'docker image rm -f "$IMAGE"'],
+        env=values,
+        capture_output=True,
+        check=False,
+    )
 
 
 @pytest.fixture
-def pulse_server() -> Iterator[None]:
-    """A PulseAudio server on a unix socket in the volume octavia-test-pulse."""
+def pulse_server(env: dict[str, str]) -> Iterator[None]:
+    """A PulseAudio server on a unix socket in the volume named PULSE."""
     # The last line waits on the socket itself, inside the server's container.
     started = subprocess.run(
         [
@@ -104,15 +173,14 @@ def pulse_server() -> Iterator[None]:
             "sh",
             "-ec",
             """
-            docker build -t octavia-test-pulse .
-            docker rm -f octavia-test-pulse
-            docker volume rm -f octavia-test-pulse
-            docker run -d --rm --name octavia-test-pulse \
-                --mount type=volume,src=octavia-test-pulse,dst=/shared octavia-test-pulse
-            docker exec octavia-test-pulse sh -c 'until [ -S /shared/native ]; do sleep 0.1; done'
+            docker build -t "$PULSE" .
+            docker run -d --rm --name "$PULSE" \
+                --mount "type=volume,src=$PULSE,dst=/shared" "$PULSE"
+            docker exec "$PULSE" sh -c 'until [ -S /shared/native ]; do sleep 0.1; done'
             """,
         ],
         cwd=PULSE,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -120,27 +188,69 @@ def pulse_server() -> Iterator[None]:
     assert started.returncode == 0, started.stderr[-3000:]
     yield
     subprocess.run(
-        ["/usr/bin/env", "docker", "rm", "-f", "octavia-test-pulse"],
+        [
+            "/usr/bin/env",
+            "sh",
+            "-c",
+            """
+            docker rm -f "$PULSE"
+            docker volume rm -f "$PULSE"
+            docker image rm -f "$PULSE"
+            """,
+        ],
+        env=env,
         capture_output=True,
         check=False,
     )
 
 
-@pytest.mark.usefixtures("image")
-def test_the_image_finds_its_assets_and_models_with_no_network() -> None:
+def test_compose_restarts_octavia_without_a_gpu_and_mounts_what_it_reads(
+    service: dict[str, Any],
+) -> None:
+    config = tomllib.loads((ROOT / "octavia.toml").read_text())
+
+    assert service["restart"] == "unless-stopped"
+    assert "deploy" not in service  # where compose would ask for a GPU
+    assert target(service, config["log_dir"]) == config["log_dir"]
+    socket = service["environment"]["PULSE_SERVER"].removeprefix("unix:")
+    assert socket == target(service, "/run/user/1000/pulse") + "/native"
+
+
+def test_the_image_reads_octavia_toml_where_compose_mounts_it(
+    env: dict[str, str],
+) -> None:
+    # Its own command, with no token: it gets as far as the token, so it found the file.
     ran = subprocess.run(
         [
             "/usr/bin/env",
-            "docker",
-            "run",
-            "--rm",
-            "-i",
-            "--network",
-            "none",
-            "octavia:test",
-            "python",
-            "-",
+            "sh",
+            "-c",
+            """
+            docker run --rm --network none --user "$AS_USER" \
+                -v "$TOML:$TOML_TARGET:ro" "$IMAGE"
+            """,
         ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert ran.returncode != 0
+    assert "KeyError: 'OCTAVIA_HA_TOKEN'" in ran.stderr, ran.stderr[-3000:]
+
+
+def test_the_image_finds_its_assets_and_models_with_no_network(
+    env: dict[str, str],
+) -> None:
+    ran = subprocess.run(
+        [
+            "/usr/bin/env",
+            "sh",
+            "-ec",
+            'docker run --rm -i --network none --user "$AS_USER" "$IMAGE" python -',
+        ],
+        env=env,
         input=OFFLINE_PROBE,
         capture_output=True,
         text=True,
@@ -161,26 +271,23 @@ def test_the_image_finds_its_assets_and_models_with_no_network() -> None:
     }
 
 
-@pytest.mark.usefixtures("image", "pulse_server")
-def test_the_named_mic_and_speaker_reach_pulseaudio_through_its_socket() -> None:
-    # As compose.yaml runs it: the host user, and the socket at /run/pulse/native.
+@pytest.mark.usefixtures("pulse_server")
+def test_the_mic_hears_the_room_and_the_speaker_plays_into_it(
+    env: dict[str, str],
+) -> None:
+    # As compose.yaml runs it: its user, PULSE_SERVER, socket folder and octavia.toml.
     ran = subprocess.run(
         [
             "/usr/bin/env",
-            "docker",
-            "run",
-            "--rm",
-            "-i",
-            "--user",
-            "1000:1000",
-            "--env",
-            "PULSE_SERVER=unix:/run/pulse/native",
-            "--mount",
-            "type=volume,src=octavia-test-pulse,dst=/run/pulse",
-            "octavia:test",
-            "python",
-            "-",
+            "sh",
+            "-ec",
+            """
+            docker run --rm -i --user "$AS_USER" --env "PULSE_SERVER=$PULSE_SERVER" \
+                --mount "type=volume,src=$PULSE,dst=$SOCKET_DIR" \
+                -v "$TOML:$TOML_TARGET:ro" "$IMAGE" python -
+            """,
         ],
+        env=env,
         input=DEVICE_PROBE,
         capture_output=True,
         text=True,
@@ -188,6 +295,7 @@ def test_the_named_mic_and_speaker_reach_pulseaudio_through_its_socket() -> None
     )
 
     levels = last_json(ran)
-    assert isinstance(levels, dict)
-    # The defaults are silent, so only the named pair carries the phrase back.
-    assert levels["heard"] >= levels["played"] // 2, levels
+    # The room's tone reaches only octavia-mic; the defaults hear nothing.
+    assert levels["room"] > 0, levels
+    # The phrase reaches the room only through octavia-speaker.
+    assert levels["heard"] - levels["room"] >= levels["played"] // 2, levels

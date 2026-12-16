@@ -1,6 +1,15 @@
+# The room: a steady 440 Hz tone, plus whatever is played to octavia-speaker,
+# as the Pi's mic hears the Pi's speaker. octavia-mic records the room.
+load-module module-null-sink sink_name=room
+load-module module-sine sink=room frequency=440
 load-module module-null-sink sink_name=octavia-speaker
-load-module module-remap-source source_name=octavia-mic master=octavia-speaker.monitor
+load-module module-loopback source=octavia-speaker.monitor sink=room
+load-module module-remap-source source_name=octavia-mic master=room.monitor
+
+# The defaults: a sink nothing records, and a source nothing plays to.
 load-module module-null-sink sink_name=other
+load-module module-null-sink sink_name=quiet
 set-default-sink other
-set-default-source other.monitor
+set-default-source quiet.monitor
+
 load-module module-native-protocol-unix socket=/shared/native auth-anonymous=1
