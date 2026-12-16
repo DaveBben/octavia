@@ -1539,6 +1539,50 @@ async def test_a_bare_name_whose_request_speech_to_text_fails_counts_as_a_failed
     assert w.said() == ["couldnt.wav"] * 3
 
 
+# already passing: guards the count when no request follows a bare name.
+@pytest.mark.anyio
+async def test_a_bare_name_then_silence_is_speech_to_text_working_and_ends_its_count() -> (
+    None
+):
+    down = TranscriptionError("down")
+    w, sent = alerting([down, down, "Octavia", down], follow_up=None)
+
+    await handle_all(w, 4)
+
+    assert sent == []
+    assert w.said() == ["couldnt.wav", "couldnt.wav", "didnt_catch.wav", "couldnt.wav"]
+
+
+# already passing: guards the count after a bare name's request is transcribed.
+@pytest.mark.anyio
+async def test_a_bare_name_whose_request_is_transcribed_ends_the_speech_to_text_count() -> (
+    None
+):
+    down = TranscriptionError("down")
+    w, sent = alerting(
+        [down, down, "Octavia", "turn on the living room", down],
+        follow_up=utterance(9),
+    )
+
+    await handle_all(w, 4)
+
+    assert sent == []
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
+
+
+@pytest.mark.anyio
+async def test_a_transcript_of_the_name_run_together_ends_the_speech_to_text_count() -> (
+    None
+):
+    # Speech-to-text worked; the gate just doesn't read "Octaviaoctavia" as the name.
+    down = TranscriptionError("down")
+    w, sent = alerting([down, down, "Octaviaoctavia", down])
+
+    await handle_all(w, 4)
+
+    assert sent == []
+
+
 # Passes before the change: fails a build that counts a hit on Octavia's own reply,
 # which never reaches speech-to-text, as speech-to-text working.
 @pytest.mark.anyio
