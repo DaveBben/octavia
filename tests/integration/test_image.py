@@ -222,6 +222,8 @@ def test_compose_restarts_octavia_without_a_gpu_and_mounts_what_it_reads(
     config = tomllib.loads((ROOT / "octavia.toml").read_text())
 
     assert service["restart"] == "unless-stopped"
+    # already passing: the host's PipeWire user, not root, so the log files are theirs.
+    assert service["user"] == "1000:1000"
     # Where compose would ask for a GPU, or change what the image runs.
     assert not {"deploy", "gpus", "runtime", "devices"} & service.keys()
     assert not {"command", "entrypoint", "working_dir"} & service.keys()
