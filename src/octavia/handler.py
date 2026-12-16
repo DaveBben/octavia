@@ -109,18 +109,30 @@ def _worst(
 
 
 class Alerts:
-    """Stub."""
+    """Sends each alert in the background: no reply waits on Home Assistant."""
 
     def __init__(self, send: Callable[[str], Awaitable[None]]) -> None:
         self._send = send
+        self._sending: set[asyncio.Task[None]] = set()  # held, or the loop may drop one
 
     def __call__(self, message: str) -> None:
-        """Stub."""
-        _ = self._send, message
+        task = asyncio.get_running_loop().create_task(self._deliver(message))
+        self._sending.add(task)
+        task.add_done_callback(self._sending.discard)
+
+    async def _deliver(self, message: str) -> None:
+        try:
+            await self._send(message)
+        except HAUnreachableError:
+            logger.warning("could not send the alert %r", message, exc_info=True)
 
 
 def _no_alert(_message: str) -> None:
     """Sends nothing."""
+
+
+# An alert when Home Assistant or the model fails this many requests in a row.
+_IN_A_ROW = 3
 
 
 @dataclass
@@ -140,6 +152,14 @@ class Handler:
     _ended_at: float = field(init=False, default=0.0)  # the last word of this request
     # The last word a follow-up took: an utterance woken or ended by then is in it.
     _taken_until: float = field(init=False, default=float("-inf"))
+    # Requests failed in a row, by "Home Assistant" and "the model".
+    _failed: dict[str, int] = field(init=False, default_factory=dict)
+
+    def _count(self, step: str, *, failed: bool) -> None:
+        """One alert when `step` fails _IN_A_ROW requests; one it does ends the incident."""
+        self._failed[step] = self._failed.get(step, 0) + 1 if failed else 0
+        if self._failed[step] == _IN_A_ROW:
+            self.alert(f"Octavia: {step} failed {_IN_A_ROW} requests in a row.")
 
     async def run(self, queue: asyncio.Queue[Utterance]) -> None:
         """Handle the utterances in the queue, one at a time, for ever (AC-20)."""
@@ -216,8 +236,11 @@ class Handler:
                 intents = await self._timed(
                     entry, "model", self.interpreter.interpret(transcript, names)
                 )
-        except (TranscriptionError, ModelUnavailableError):
+                self._count("the model", failed=False)
+        except (TranscriptionError, ModelUnavailableError) as error:
             logger.warning("could not understand the request", exc_info=True)
+            if isinstance(error, ModelUnavailableError):
+                self._count("the model", failed=True)
             return Phrase.COULDNT
         return await self._act(intents, registry, entry, registry_read=read)
 
@@ -235,6 +258,7 @@ class Handler:
             return _NOT_A_SWITCH[type(other)]
         # Down since start: no area is known yet (AC-11).
         if not registry_read:
+            self._count("Home Assistant", failed=True)
             return Phrase.CANT_REACH_HA
         unknown = unreachable = False
         results: list[SwitchResult] = []
@@ -252,6 +276,8 @@ class Handler:
             except HAUnreachableError:
                 logger.warning("could not reach Home Assistant", exc_info=True)
                 unreachable = True
+        if unreachable or results:  # a request that never reached it counts neither way
+            self._count("Home Assistant", failed=unreachable)
         entry.unresponsive = [e for result in results for e in result.unresponsive]
         return _worst(switches, results, unknown=unknown, unreachable=unreachable)
 

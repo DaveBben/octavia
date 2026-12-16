@@ -3,7 +3,7 @@
 Boundaries: the PipeWire mic source and speaker sink (`audio.py`, via sounddevice).
 The mic carries room audio the Raspberry Pi writes; the sink plays WAVs to the Pi.
 The AI server's realtime transcription websocket (`stt.py`, `stt_url`): utterance audio goes out, the transcript comes back; the owner runs it.
-Home Assistant's WebSocket API (`ha.py`, `ha_url`, token in `OCTAVIA_HA_TOKEN`): it reads the area, entity and device registries and light states, and calls only `light.turn_on` and `light.turn_off`; the owner runs it.
+Home Assistant's WebSocket API (`ha.py`, `ha_url`, token in `OCTAVIA_HA_TOKEN`): it reads the area, entity and device registries and light states, and calls only `light.turn_on`, `light.turn_off` and the owner's alert service `notify_service`; the owner runs it.
 The AI server's llama-swap chat endpoint (`intent.py`, `llm_url`, `model`): the transcript and area names go out, a tool call comes back; the owner runs it.
 The request log (`log.py`, `log_dir`): Octavia writes one JSONL file a day and deletes files over 30 days old; the owner reads it.
 The package reads no other store and calls no other service yet.
