@@ -11,15 +11,20 @@ services:
     env_file: /opt/octavia/.env # OCTAVIA_HA_TOKEN
     environment:
       PULSE_SERVER: unix:/run/pulse/native
-    # create_host_path: false, so a missing socket or log dir stops the start
-    # instead of Docker making a root-owned folder in its place.
+    # The socket's folder, not the socket, so a restarted PipeWire's new socket
+    # is seen. create_host_path: false, so a missing folder stops the start
+    # instead of Docker making a root-owned one in its place.
     volumes:
       - type: bind
-        source: /run/user/1000/pulse/native
-        target: /run/pulse/native
+        source: /run/user/1000/pulse
+        target: /run/pulse
         bind: { create_host_path: false }
       - type: bind
         source: /var/lib/octavia/log
         target: /var/lib/octavia/log
         bind: { create_host_path: false }
       - ./octavia.toml:/app/octavia.toml:ro
+    # `docker compose logs octavia` is kept to 30 MB.
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }

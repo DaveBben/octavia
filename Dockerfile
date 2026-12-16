@@ -24,5 +24,6 @@ COPY assets assets
 COPY src src
 RUN uv sync --locked --no-dev
 
-ENV PATH=/app/.venv/bin:$PATH
+# onnxruntime carries a telemetry client; nothing leaves the home (AC-16).
+ENV PATH=/app/.venv/bin:$PATH ORT_DISABLE_TELEMETRY=1
 CMD ["python", "-m", "octavia"]

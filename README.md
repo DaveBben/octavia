@@ -28,6 +28,7 @@ SIGINT or SIGTERM stops it cleanly.
 `compose.yaml` runs Octavia as user 1000, the host user whose PipeWire serves `/run/user/1000/pulse/native` and the `octavia-mic` and `octavia-speaker` nodes. Once:
 
 ```bash
+sudo loginctl enable-linger 1000  # PipeWire runs with no one logged in
 sudo install -d -o 1000 -g 1000 /var/lib/octavia/log
 sudo install -d -o "$USER" /opt/octavia  # docker compose reads .env as you
 (umask 077; echo 'OCTAVIA_HA_TOKEN=<long-lived token>' > /opt/octavia/.env)
