@@ -23,6 +23,20 @@ OCTAVIA_HA_TOKEN=<long-lived token> uv run octavia [path/to/octavia.toml]
 With no path it reads `octavia.toml` in the working folder. On a development machine, set `log_dir` in it to a folder you can write, such as `log`; the default, `/var/lib/octavia/log`, is the server's.
 SIGINT or SIGTERM stops it cleanly.
 
+## Deploy on the Linux box
+
+`compose.yaml` runs Octavia as user 1000, the host user whose PipeWire serves `/run/user/1000/pulse/native` and the `octavia-mic` and `octavia-speaker` nodes. Once:
+
+```bash
+sudo install -d -o 1000 -g 1000 /var/lib/octavia/log
+sudo install -d -o "$USER" /opt/octavia  # docker compose reads .env as you
+(umask 077; echo 'OCTAVIA_HA_TOKEN=<long-lived token>' > /opt/octavia/.env)
+docker compose up -d
+```
+
+To update: `git pull`, then `docker compose up -d --build`. It reads `octavia.toml` from this folder; restart it after editing that file.
+`OCTAVIA_IMAGE_TEST=1 uv run pytest tests/integration/test_image.py` builds the image and checks it, against a stand-in PulseAudio server.
+
 ## Run the checks
 
 ```bash

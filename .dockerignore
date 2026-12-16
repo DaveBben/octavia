@@ -1,0 +1,10 @@
+# Only what the Dockerfile copies; the rest would slow every build's context.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src/
+!assets/
+!docker/
+**/__pycache__
