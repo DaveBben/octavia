@@ -1315,7 +1315,7 @@ async def test_the_name_said_again_after_a_bare_name_says_didnt_catch(
     assert w.lights.calls == []
 
 
-# --- Alerting (Observability): Home Assistant or the model failing 3 in a row ---
+# --- Alerting (Observability): HA, the model or speech-to-text failing 3 in a row ---
 
 HA_ALERT = "Octavia: Home Assistant failed 3 requests in a row."
 MODEL_ALERT = "Octavia: the model failed 3 requests in a row."
@@ -1520,6 +1520,40 @@ async def test_speech_to_text_and_the_model_are_counted_apart() -> None:
     await handle_all(w, 4)  # the model twice, then speech-to-text twice
 
     assert sent == []
+
+
+@pytest.mark.anyio
+async def test_a_bare_name_whose_request_speech_to_text_fails_counts_as_a_failed_request() -> (
+    None
+):
+    # Each time: "Octavia" is transcribed, the request after it is not.
+    w, sent = alerting(
+        ["Octavia", TranscriptionError("over 2 s")] * 3, follow_up=utterance(9)
+    )
+
+    await handle_all(w, 2)
+    assert sent == []
+    await w.handler.handle(utterance())
+
+    assert sent == [STT_ALERT]
+    assert w.said() == ["couldnt.wav"] * 3
+
+
+# Passes before the change: fails a build that counts a hit on Octavia's own reply,
+# which never reaches speech-to-text, as speech-to-text working.
+@pytest.mark.anyio
+async def test_an_utterance_that_never_reaches_speech_to_text_does_not_end_its_count() -> (
+    None
+):
+    down = TranscriptionError("down")
+    w, sent = alerting([down, down, down])
+    echo = Utterance(np.empty(0, dtype=np.int16), detected_at=10.0, ended_at=10.0)
+
+    await handle_all(w, 2)
+    await w.handler.handle(echo)
+    await w.handler.handle(utterance())
+
+    assert sent == [STT_ALERT]
 
 
 # Passes on the stub: fails a build that counts each failed call, not each request.
