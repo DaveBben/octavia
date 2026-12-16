@@ -121,6 +121,7 @@ class FakeLights:
     unresponsive: set[str] = field(default_factory=set)
     reachable: bool = True
     down_from_call: int | None = None  # this call and the ones after it fail
+    failing_calls: set[int] = field(default_factory=set)  # these calls fail, by number
     takes_s: float = 0.0
     registry: Registry = REGISTRY
     registry_read: bool = True  # False: down since Octavia started
@@ -138,7 +139,8 @@ class FakeLights:
             await self.hold.wait()
             self.hold = None
         self.clock.t += self.takes_s
-        if not self.reachable or len(self.calls) >= (self.down_from_call or 1e9):
+        down = len(self.calls) >= (self.down_from_call or 1e9)
+        if not self.reachable or down or len(self.calls) in self.failing_calls:
             raise HAUnreachableError("Home Assistant is down")
         already = [e for e in entity_ids if self.states[e] == state]
         dead = [e for e in entity_ids if e in self.unresponsive and e not in already]
@@ -1497,3 +1499,24 @@ async def test_home_assistant_failing_one_area_of_a_request_counts_the_request_o
     assert len(w.lights.calls) == 4
 
     assert sent == []
+
+
+@pytest.mark.anyio
+async def test_three_requests_in_a_row_that_home_assistant_failed_in_part_send_the_alert() -> (
+    None
+):
+    # Home Assistant takes the first area of each request and fails the second.
+    said = "Octavia, could you get the living room and the kitchen going"
+    w, sent = alerting(
+        [said] * 3,
+        model={said: [on("living room"), on("kitchen")]},
+        failing_calls={2, 4, 6},
+    )
+
+    await handle_all(w, 2)
+    assert sent == []
+    await w.handler.handle(utterance())
+
+    assert len(w.lights.calls) == 6
+    assert states_of(w, LIVING_ROOM) == ["on"] * 4
+    assert sent == [HA_ALERT]

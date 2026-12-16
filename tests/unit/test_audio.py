@@ -496,6 +496,32 @@ async def test_room_audio_back_then_lost_5_minutes_again_alerts_again(
     assert room.alerts == [ROOM_AUDIO_ALERT, ROOM_AUDIO_ALERT]
 
 
+@pytest.mark.anyio
+async def test_quiet_is_timed_from_when_the_stream_opens_not_from_the_clocks_zero(
+    input_streams: list[FakeInputStream],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The host's clock reads 1000 s at start-up, and the room is silent from the first frame.
+    clock = [1000.0]
+    monkeypatch.setattr("octavia.audio.monotonic", lambda: clock[0])
+    caplog.set_level(logging.INFO, logger="octavia.audio")
+    frames = AudioIn("octavia-mic").frames()
+    assert isinstance(frames, AsyncGenerator)
+    try:
+        await pull(frames, input_streams, silent_block())
+        clock[0] = 1009.9
+        await pull(frames, input_streams, silent_block())
+        assert [r.getMessage() for r in caplog.records] == []
+
+        clock[0] = 1010.0
+        await pull(frames, input_streams, silent_block())
+
+        assert [r.levelno for r in caplog.records] == [logging.WARNING]
+    finally:
+        await frames.aclose()
+
+
 # --- Octavia's own sound server failing: the process ends, Docker restarts it --
 
 
