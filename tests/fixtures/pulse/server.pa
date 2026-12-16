@@ -1,0 +1,6 @@
+load-module module-null-sink sink_name=octavia-speaker
+load-module module-remap-source source_name=octavia-mic master=octavia-speaker.monitor
+load-module module-null-sink sink_name=other
+set-default-sink other
+set-default-source other.monitor
+load-module module-native-protocol-unix socket=/shared/native auth-anonymous=1
