@@ -1,6 +1,7 @@
 """Tests for octavia."""
 
 import asyncio
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,9 +62,11 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> list[Config]:
 def a_config_file(folder: Path, ha_url: str) -> Path:
     path = folder / "octavia.toml"
     path.write_text(
-        EXAMPLE.read_text().replace(
-            'ha_url = "ws://homeassistant.local:8123/api/websocket"',
+        re.sub(
+            r"^ha_url = .*$",
             f'ha_url = "{ha_url}"',
+            EXAMPLE.read_text(),
+            flags=re.MULTILINE,
         )
     )
     return path
