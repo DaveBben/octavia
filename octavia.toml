@@ -1,7 +1,9 @@
-ha_url = "ws://homeassistant.local:8123/api/websocket"
+# Home Assistant (homeassistant.local) and the AI server (ai-server.internal) by
+# IP: the container resolves no mDNS or local names.
+ha_url = "ws://192.168.1.49:8123/api/websocket"
 notify_service = "notify.mobile_app_daves_phone"
 speaker_area_id = "living_room"
-# The AI server (ai-server.internal) by IP: the container resolves no mDNS or local names. Any API key string is accepted.
+# Any API key string is accepted.
 llm_url = "http://192.168.1.16:8080/v1"
 model = "qwen3-4b"
 stt_url = "ws://192.168.1.16:8090/v1/audio/transcriptions/realtime"
