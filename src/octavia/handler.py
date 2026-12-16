@@ -131,7 +131,7 @@ def _no_alert(_message: str) -> None:
     """Sends nothing."""
 
 
-# An alert when Home Assistant or the model fails this many requests in a row.
+# An alert when Home Assistant, the model or speech-to-text fails this many requests in a row.
 _IN_A_ROW = 3
 
 
@@ -152,7 +152,7 @@ class Handler:
     _ended_at: float = field(init=False, default=0.0)  # the last word of this request
     # The last word a follow-up took: an utterance woken or ended by then is in it.
     _taken_until: float = field(init=False, default=float("-inf"))
-    # Requests failed in a row, by "Home Assistant" and "the model".
+    # Requests failed in a row, by "Home Assistant", "the model" and "speech-to-text".
     _failed: dict[str, int] = field(init=False, default_factory=dict)
 
     def _count(self, step: str, *, failed: bool) -> None:
@@ -211,6 +211,7 @@ class Handler:
             transcript = await self._timed(
                 entry, "stt", self.transcriber.transcribe(utt.audio)
             )
+            self._count("speech-to-text", failed=False)
             entry.addressed = addressed(transcript)
             if not entry.addressed:
                 return None  # a sound like the name, not the name (AC-5, AC-6)
@@ -239,8 +240,8 @@ class Handler:
                 self._count("the model", failed=False)
         except (TranscriptionError, ModelUnavailableError) as error:
             logger.warning("could not understand the request", exc_info=True)
-            if isinstance(error, ModelUnavailableError):
-                self._count("the model", failed=True)
+            model = isinstance(error, ModelUnavailableError)
+            self._count("the model" if model else "speech-to-text", failed=True)
             return Phrase.COULDNT
         return await self._act(intents, registry, entry, registry_read=read)
 

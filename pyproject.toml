@@ -175,7 +175,7 @@ ignore_missing_imports = true
 #   phrases.py     The reply phrases and their WAVs. Imports nothing first-party.
 #   log.py         The request log, JSONL by day. Imports nothing first-party.
 #   handler.py     One request at a time, from utterance to reply and log line;
-#                  counts Home Assistant and model failures in a row, and sends
+#                  counts Home Assistant, model and speech-to-text failures in a row, and sends
 #                  alerts in the background (Alerts). Imports listener, gate, rules, intent, areas, ha, phrases, log,
 #                  registry, exceptions; the others only through small protocols.
 #
