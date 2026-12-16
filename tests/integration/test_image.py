@@ -178,42 +178,46 @@ def env(service: dict[str, Any]) -> Iterator[dict[str, str]]:
 @pytest.fixture
 def pulse_server(env: dict[str, str]) -> Iterator[None]:
     """A PulseAudio server on a unix socket in the volume named PULSE."""
-    # The last line waits on the socket itself, inside the server's container.
-    started = subprocess.run(
-        [
-            "/usr/bin/env",
-            "sh",
-            "-ec",
-            """
-            docker build -t "$PULSE" .
-            docker run -d --rm --name "$PULSE" \
-                --mount "type=volume,src=$PULSE,dst=/shared" "$PULSE"
-            docker exec "$PULSE" sh -c 'until [ -S /shared/native ]; do sleep 0.1; done'
-            """,
-        ],
-        cwd=PULSE,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert started.returncode == 0, started.stderr[-3000:]
-    yield
-    subprocess.run(
-        [
-            "/usr/bin/env",
-            "sh",
-            "-c",
-            """
-            docker rm -f "$PULSE"
-            docker volume rm -f "$PULSE"
-            docker image rm -f "$PULSE"
-            """,
-        ],
-        env=env,
-        capture_output=True,
-        check=False,
-    )
+    # The last line waits on the socket itself, inside the server's container,
+    # and gives up after 300 looks, so a server that never makes it fails.
+    try:
+        started = subprocess.run(
+            [
+                "/usr/bin/env",
+                "sh",
+                "-ec",
+                """
+                docker build -t "$PULSE" .
+                docker run -d --rm --name "$PULSE" \
+                    --mount "type=volume,src=$PULSE,dst=/shared" "$PULSE"
+                docker exec "$PULSE" sh -c 'for _ in $(seq 300); do
+                    [ -S /shared/native ] && exit 0; sleep 0.1; done; exit 1'
+                """,
+            ],
+            cwd=PULSE,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert started.returncode == 0, started.stderr[-3000:]
+        yield
+    finally:  # also when the server failed to start
+        subprocess.run(
+            [
+                "/usr/bin/env",
+                "sh",
+                "-c",
+                """
+                docker rm -f "$PULSE"
+                docker volume rm -f "$PULSE"
+                docker image rm -f "$PULSE"
+                """,
+            ],
+            env=env,
+            capture_output=True,
+            check=False,
+        )
 
 
 def test_compose_restarts_octavia_without_a_gpu_and_mounts_what_it_reads(
