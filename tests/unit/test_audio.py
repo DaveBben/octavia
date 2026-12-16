@@ -325,7 +325,7 @@ async def room(
         news.set()
 
     class Tell(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:  # noqa: ARG002
+        def emit(self, _record: logging.LogRecord) -> None:
             news.set()
 
     tell = Tell()
