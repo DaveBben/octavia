@@ -1380,7 +1380,12 @@ async def test_home_assistant_back_then_down_for_3_more_requests_alerts_again() 
 @pytest.mark.anyio
 async def test_home_assistant_down_since_boot_counts_as_failing_each_request() -> None:
     w, sent = alerting(
-        [PLAIN] * 3, registry=Registry(), registry_read=False, reachable=False
+        [PLAIN] * 3,
+        # With no registry read, the rules know no area: the model reads it.
+        model={PLAIN: [on("living room")]},
+        registry=Registry(),
+        registry_read=False,
+        reachable=False,
     )
 
     await handle_all(w, 3)
