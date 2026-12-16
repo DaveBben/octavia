@@ -3,7 +3,7 @@
 # so a stream that misses the named device records silence.
 FROM debian:bookworm-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends pulseaudio \
+    && apt-get install -y --no-install-recommends pulseaudio=16.1+dfsg1-2+b1 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir /shared && chown 1000:1000 /shared
 COPY server.pa /server.pa
