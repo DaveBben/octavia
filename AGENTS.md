@@ -15,6 +15,7 @@ Setup: `uv sync && uv run pre-commit install`
 Check: `./check`
 Full check: `./check --full`
 Scheduled check: `./check --scheduled`
+Live test against the real model, by hand before merge: `OCTAVIA_LIVE_TEST=1 uv run pytest tests/integration/test_live.py -s`
 One test: `uv run pytest tests/unit/test_logger.py::TestSetupLogging::test_installs_json_formatter_by_default`
 Run Python and tools through `uv run`, and add a dependency with `uv add`; never `pip install`, which bypasses `uv.lock`.
 Mutation testing by hand: `./check --scheduled`, then `uv run mutmut results`.

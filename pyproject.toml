@@ -264,7 +264,8 @@ filterwarnings = ["error"]
 xfail_strict = true
 # slow: a test that needs over a second of real time; see tests/conftest.py.
 # Hypothesis marks its own tests: select them with `-m hypothesis`.
-markers = ["slow", "integration"]
+# live: needs the AI server; skipped unless OCTAVIA_LIVE_TEST=1 (tests/integration/test_live.py).
+markers = ["slow", "integration", "live"]
 
 [tool.coverage.run]
 source = ["src"]

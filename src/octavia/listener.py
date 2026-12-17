@@ -196,8 +196,9 @@ class _Tail:
 
 
 def _cut(heard: list[_Slot], detected_at: float, woke: int = -1) -> Utterance:
-    """The utterance ends where speech did; if there was none, at the first frame,
-    or with no audio when a reply came before it.
+    """The audio runs to the end of the quiet waited through; ended_at is the last
+    speech frame. With no speech: the first frame, or no audio when a reply came
+    before it.
 
     It starts after the last reply heard up to the wake hit at `woke`, and any reply
     heard after the hit is left out; with nothing left, its audio is empty.
@@ -207,8 +208,12 @@ def _cut(heard: list[_Slot], detected_at: float, woke: int = -1) -> Utterance:
     # After a reply, quiet alone is nothing said: the hit was on the reply.
     if not kept or (replied >= 0 and not any(s.speech for s in kept)):
         return Utterance(np.empty(0, dtype=np.int16), detected_at, detected_at)
-    last = max((i for i, s in enumerate(kept) if s.speech), default=0)
-    audio = np.concatenate([s.frame for s in kept[: last + 1]])
+    speech = [i for i, s in enumerate(kept) if s.speech]
+    last = max(speech, default=0)
+    # The quiet waited through after the last word stays in: streaming speech to
+    # text needs audio after a word to finish it (cut at the word, "Octavia." came
+    # back "Octav" in the room; owner, 2026-12-17). It still ends at that word.
+    audio = np.concatenate([s.frame for s in (kept if speech else kept[:1])])
     return Utterance(audio, detected_at, kept[last].at)
 
 

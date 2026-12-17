@@ -3,12 +3,13 @@
 It takes only a sentence that is, whole, one of a few plain shapes with every area
 named in the registry. Anything else is None, and the model decides: a request
 the rules misread is a wrong switch, one they pass on only costs the model's time.
+The exception is AC-8's "toggle" and a bare area name, which they refuse themselves.
 """
 
 import re
 from typing import Literal
 
-from octavia.intent import Intent, SwitchAreas
+from octavia.intent import Intent, SwitchAreas, Unsupported
 from octavia.registry import Registry
 
 # Said before the request. "please" is also dropped at the end.
@@ -67,6 +68,8 @@ def _clause(text: str, names: set[str]) -> tuple[_State, str, bool] | None:
 def parse(transcript: str, registry: Registry) -> list[Intent] | None:
     """The request in `transcript` when it is a plain one, else None.
 
+    [Unsupported()] for "toggle" and for a bare known area name (AC-8).
+
     Areas come back as spoken, lower case, and only when the registry has them;
     resolving them to areas is areas.resolve's job.
     """
@@ -74,6 +77,10 @@ def parse(transcript: str, registry: Registry) -> list[Intent] | None:
         _words(name) for area in registry.areas for name in (area.name, *area.aliases)
     }
     text = _clean(transcript)
+    # AC-8, where the model alone went wrong: it switched on "toggle", and stayed
+    # silent on a bare area name (owner, 2026-12-16).
+    if re.match(r"toggle\b", text) or _target(text, names) not in (None, "ALL", "HERE"):
+        return [Unsupported()]
     if (one := _clause(text, names)) is not None:
         return [SwitchAreas((one[1],), one[0])]
     # An area named with "and" makes a list of areas ambiguous: the model decides.

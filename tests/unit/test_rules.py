@@ -7,7 +7,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from octavia.intent import Intent, SwitchAreas
+from octavia.intent import Intent, SwitchAreas, Unsupported
 from octavia.registry import Area, Light, Registry
 from octavia.rules import parse
 
@@ -159,8 +159,6 @@ def test_with_an_area_named_with_and_in_it_a_list_of_areas_is_left_to_the_model(
         "Octavia, turn off the lights is what I said",
         "turn on the living room is what I told octavia",
         "Octavia, dim the living room",  # AC-8
-        "Octavia, living room",  # AC-8
-        "Octavia, toggle the kitchen",  # AC-8
         "Octavia, turn on the mmhm",  # AC-6
         "Octavia, turn on the attic",  # AC-9: not an area, so the model's read
         "Octavia, turn on the room",  # part of a name is not the name
@@ -177,6 +175,51 @@ def test_with_an_area_named_with_and_in_it_a_list_of_areas_is_left_to_the_model(
     ],
 )
 def test_talk_unsupported_garbled_and_unknown_areas_go_to_the_model(
+    said: str,
+) -> None:
+    assert parse(said, REGISTRY) is None
+
+
+# --- AC-8: what the model got wrong live, the rules refuse (owner, 2026-12-16) ---
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Octavia, toggle the kitchen",  # AC-8
+        "could you toggle the garden octavia",
+        "Octavia, toggle the bedroom lights please",
+        "Octavia, toggle the attic",  # any toggle, not only of a known area
+        "Octavia, toggle.",
+        "octavia toggle kitchen",
+        "Octavia, living room.",  # AC-8
+        "octavia kitchen island",
+        "Octavia, the garden lights",
+        "Study, Octavia.",  # an alias
+    ],
+)
+def test_toggle_or_a_bare_known_area_is_unsupported(said: str) -> None:
+    assert parse(said, REGISTRY) == [Unsupported()]
+
+
+# already passing: guards that the rule stays narrow (each fails a build that refuses
+# any "toggle", any "flip", or any sentence holding an area name).
+# Narrow: each of these is a request, talk, or not an area, so the rules don't refuse it.
+@pytest.mark.parametrize(
+    "said",
+    [
+        "octavia flip on the kitchen",  # flip is a real request
+        "did octavia toggle the kitchen",  # talk about a toggle
+        "octavia toggled the kitchen",  # a remark, not "toggle"
+        "octavia all the lights",  # not an area name
+        "octavia everything",
+        "octavia the living room is cold",  # more than the area
+        "octavia attic",  # not an area: the model and the resolver decide
+        "octavia lights",  # no area named
+        "octavia kitchen and bedroom",
+    ],
+)
+def test_toggle_said_in_talk_and_more_than_a_bare_area_are_left_to_the_model(
     said: str,
 ) -> None:
     assert parse(said, REGISTRY) is None

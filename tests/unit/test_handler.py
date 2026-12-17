@@ -1251,6 +1251,47 @@ async def test_talk_about_octavia_with_home_assistant_down_since_boot_stays_sile
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "said", ["Octavia, turn on the kitchen.", "Octavia, switch the garden off please"]
+)
+async def test_a_request_the_model_cant_place_with_home_assistant_down_since_boot_says_cant_reach_it(
+    said: str,
+) -> None:
+    # The room test (owner, 2026-12-17): with no areas read, the rules know none and
+    # the model, given no area names, answered UNSUPPORTED; Octavia said "couldn't".
+    w = world(
+        [said],
+        model={said: [Unsupported()]},
+        registry=Registry(),
+        registry_read=False,
+        reachable=False,
+    )
+
+    assert await w.handler.handle(utterance()) == "cant_reach_ha"
+    assert w.said() == ["cant_reach_ha.wav"]
+    assert w.lights.calls == []
+    assert w.log.entries[0].outcome == "CANT_REACH_HA"
+
+
+# already passing: guards that a garbled request keeps its AC-6 reply with Home
+# Assistant down (a build that answers every unread-registry request CANT_REACH_HA fails it).
+@pytest.mark.anyio
+async def test_a_garbled_request_with_home_assistant_down_since_boot_says_didnt_catch() -> (
+    None
+):
+    said = "Octavia, turn on the mmhm"
+    w = world(
+        [said],
+        model={said: [NoRequest()]},
+        registry=Registry(),
+        registry_read=False,
+        reachable=False,
+    )
+
+    assert await w.handler.handle(utterance()) == "didnt_catch"
+
+
+@pytest.mark.anyio
 async def test_an_unknown_area_once_the_registry_is_read_still_says_couldnt() -> None:
     # already passing: guards that only an unread registry turns unknown into CANT_REACH_HA.
     said = "Octavia, turn on the attic"
@@ -1393,6 +1434,47 @@ async def test_home_assistant_down_since_boot_counts_as_failing_each_request() -
     await handle_all(w, 3)
 
     assert sent == [HA_ALERT]
+
+
+@pytest.mark.anyio
+async def test_requests_the_model_cant_place_with_home_assistant_down_since_boot_count_too() -> (
+    None
+):
+    # already passing: counting only boot requests the model switches fails it.
+    # The room case: given no area names, the model answers UNSUPPORTED each time.
+    w, sent = alerting(
+        [PLAIN] * 3,
+        model={PLAIN: [Unsupported()]},
+        registry=Registry(),
+        registry_read=False,
+        reachable=False,
+    )
+
+    await handle_all(w, 3)
+
+    assert sent == [HA_ALERT]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "intent", [NotAddressed(), NoRequest()], ids=["talk", "garble"]
+)
+async def test_talk_or_garble_with_home_assistant_down_since_boot_is_not_counted(
+    intent: Intent,
+) -> None:
+    # already passing: guards that only requests count; counting before the talk
+    # and garble exclusion fails it.
+    w, sent = alerting(
+        [PLAIN] * 3,
+        model={PLAIN: [intent]},
+        registry=Registry(),
+        registry_read=False,
+        reachable=False,
+    )
+
+    await handle_all(w, 3)
+
+    assert sent == []
 
 
 @pytest.mark.anyio
