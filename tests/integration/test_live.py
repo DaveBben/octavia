@@ -28,7 +28,7 @@ import pytest
 
 from octavia.ha import SwitchResult
 from octavia.handler import Handler
-from octavia.intent import Interpreter
+from octavia.intent import Intent, Interpreter, ModelUnavailableError
 from octavia.listener import Utterance
 from octavia.log import RequestLog
 from octavia.registry import Area, Light, Registry
@@ -107,11 +107,27 @@ class House:
         return utterance() if self.transcripts else None
 
 
+@dataclass
+class Watched:
+    """The real model, noting when it failed: a failure also says "couldn't"."""
+
+    model: Interpreter
+    failed: bool = False
+
+    async def interpret(self, transcript: str, areas: list[str]) -> list[Intent]:
+        try:
+            return await self.model.interpret(transcript, areas)
+        except ModelUnavailableError:
+            self.failed = True
+            raise
+
+
 @dataclass(frozen=True)
 class Heard:
     switched: list[tuple[str, str]]  # sorted
     reply: str  # a Phrase name, or "nothing"
     via_model: bool
+    model_failed: bool
     log: RequestLog
 
 
@@ -121,9 +137,10 @@ async def hear(row: dict[str, Any], interpreter: Interpreter) -> Heard:
         registry(row.get("areas", HOUSEHOLD)),
         [said] if isinstance(said, str) else list(said),
     )
+    watched = Watched(interpreter)
     handler = Handler(
         transcriber=house,
-        interpreter=interpreter,
+        interpreter=watched,
         lights=house,
         player=house,
         log=house,
@@ -136,6 +153,7 @@ async def hear(row: dict[str, Any], interpreter: Interpreter) -> Heard:
         sorted(house.switched),
         phrase.name if phrase else "nothing",
         entry.ms["model"] is not None,
+        watched.failed,
         entry,
     )
 
@@ -155,11 +173,15 @@ def expected(row: dict[str, Any]) -> tuple[list[tuple[str, str]], str]:
 async def interpreter() -> AsyncIterator[Interpreter]:
     # One untimed call first, so a model llama-swap must load first costs no row.
     warm = Interpreter(CONFIG["llm_url"], CONFIG["model"], timeout_s=120)
-    await warm.interpret("octavia turn on the kitchen", HOUSEHOLD)
-    await warm.aclose()
+    try:
+        await warm.interpret("octavia turn on the kitchen", HOUSEHOLD)
+    finally:
+        await warm.aclose()
     model = Interpreter(CONFIG["llm_url"], CONFIG["model"])
-    yield model
-    await model.aclose()
+    try:
+        yield model
+    finally:
+        await model.aclose()
 
 
 # "handler": as the household meets it, the rules first. "model": the rules read
@@ -194,6 +216,7 @@ async def test_ac3_at_least_38_of_40_requests_switch_exactly_the_area_asked(
             + "".join(f"  miss: {m}\n" for m in misses)
         )
     assert score >= AC3_BAR, misses
+    assert path == "handler" or via_model == len(rows)
 
 
 @pytest.mark.timeout(30, func_only=True)
@@ -222,3 +245,4 @@ async def test_each_row_of_the_storys_tables_gets_its_result(
             heard.log,
         )
         assert heard.via_model or path == "handler"
+        assert not heard.model_failed, heard.log  # a failure says "couldn't" too

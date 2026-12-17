@@ -8,6 +8,7 @@
 #
 # `said` as a list is the name alone, a pause long enough to end the utterance,
 # then the request: two transcripts, the second through the handler's follow-up.
+# The follow-up's audio holds the name and the request, so its transcript has both.
 #
 # Drafted by the code-writer agent on 2026-12-16 at the owner's request, from the
 # story's examples and #1's finding (its own 40 requests were never committed).
@@ -85,23 +86,23 @@ off = ["Office"]
 
 # ...or long enough to end it, so the request comes without the name.
 [[ac3]]
-said = ["Octavia.", "Turn on the kitchen lights."]
+said = ["Octavia.", "Octavia. Turn on the kitchen lights."]
 on = ["Kitchen"]
 
 [[ac3]]
-said = ["Octavia.", "Switch off the living room."]
+said = ["Octavia.", "Octavia. Switch off the living room."]
 off = ["Living Room"]
 
 [[ac3]]
-said = ["Octavia.", "Can you put the bedroom lights on?"]
+said = ["Octavia.", "Octavia. Can you put the bedroom lights on?"]
 on = ["Bedroom"]
 
 [[ac3]]
-said = ["Octavia.", "Garden off, please."]
+said = ["Octavia.", "Octavia. Garden off, please."]
 off = ["Garden"]
 
 [[ac3]]
-said = ["Octavia.", "Turn the hallway lights on."]
+said = ["Octavia.", "Octavia. Turn the hallway lights on."]
 on = ["Hallway"]
 
 # The name in the middle.
