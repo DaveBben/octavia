@@ -97,6 +97,21 @@ class HomeAssistant:
         # Here, not in _keep_connected: a task cancelled before it starts runs nothing.
         self._lost()
 
+    async def notify(self, service: str, message: str) -> None:
+        """Send `message` through a notify service, such as notify.mobile_app_phone.
+
+        Raises HAUnreachableError when Home Assistant cannot be reached, or refuses it.
+        """
+        domain, _, name = service.partition(".")
+        await self._command(
+            {
+                "type": "call_service",
+                "domain": domain,
+                "service": name,
+                "service_data": {"message": message},
+            }
+        )
+
     async def switch(
         self, entity_ids: list[str], state: Literal["on", "off"]
     ) -> SwitchResult:

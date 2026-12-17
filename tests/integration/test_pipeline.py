@@ -23,6 +23,7 @@ from typing import Any, Literal, Protocol
 import httpx
 import numpy as np
 import pytest
+import sounddevice as sd
 import torch
 from openwakeword.model import Model
 from silero_vad import load_silero_vad
@@ -33,6 +34,7 @@ from octavia.audio import FRAME_SAMPLES, AudioIn, Frame, Player
 from octavia.config import Config, load
 from octavia.exceptions import HAUnreachableError
 from octavia.ha import SwitchResult
+from octavia.handler import Handler
 from octavia.intent import Interpreter
 from octavia.registry import Area, Light, Registry
 from octavia.stt import Transcriber
@@ -1259,3 +1261,71 @@ async def test_a_reply_whose_tail_reaches_the_mic_late_does_not_reach_stt(
     ]
     assert audio.under_reply, "the mic heard no reply: the next line proves nothing"
     assert reply_heard_by_stt(audio, speech) == []
+
+
+# --- Octavia's own sound server failing ends it, so Docker restarts it ---------
+
+
+# already passing: run() lets the error out; catching it to wait or retry fails this.
+async def test_a_mic_that_cannot_be_opened_ends_run_with_the_error_and_closes_home_assistant(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_sound_server(**_kwargs: object) -> None:
+        raise sd.PortAudioError("Error querying device -1")
+
+    monkeypatch.setattr("octavia.audio.sd.InputStream", no_sound_server)
+    lights = FakeLights(states(living_room="off", kitchen="off"))
+    interpreter = Interpreter(
+        LLM_URL, config.model, transport=httpx.MockTransport(FakeModel("ok").handle)
+    )
+    outside = Outside(
+        AudioIn("octavia-mic"),
+        FakePlayer(),
+        Transcriber("ws://127.0.0.1:9/"),
+        interpreter,
+        lights,
+    )
+    try:
+        with pytest.raises(sd.PortAudioError):
+            async with asyncio.timeout(5):
+                await run(config, outside)
+    finally:
+        await interpreter.aclose()
+
+    assert lights.closed
+
+
+# --- Alerting: the handler is given the alert main() built ---------------------
+
+
+async def test_run_hands_the_outsides_alert_to_the_handler(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made: list[Handler] = []
+
+    def handler(*args: Any, **kwargs: Any) -> Handler:
+        made.append(Handler(*args, **kwargs))
+        return made[-1]
+
+    monkeypatch.setattr("octavia.__main__.Handler", handler)
+    sent: list[str] = []
+    alert = sent.append
+    interpreter = Interpreter(
+        LLM_URL, config.model, transport=httpx.MockTransport(FakeModel("ok").handle)
+    )
+    outside = Outside(
+        ClipAudio("turn_on"),
+        FakePlayer(),
+        Transcriber("ws://127.0.0.1:9/"),
+        interpreter,
+        FakeLights(states(living_room="off", kitchen="off")),
+        alert=alert,
+    )
+    try:
+        async with asyncio.timeout(5):
+            await run(config, outside)
+    finally:
+        await interpreter.aclose()
+
+    [built] = made
+    assert built.alert is alert

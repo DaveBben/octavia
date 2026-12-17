@@ -4,14 +4,16 @@ import asyncio
 import os
 import signal
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
 from octavia.audio import AudioIn, Player
 from octavia.config import Config, load
 from octavia.ha import HomeAssistant as HAClient
-from octavia.handler import Handler, Interpreter, Lights, Transcriber
+from octavia.handler import Alerts, Handler, Interpreter, Lights, Transcriber
 from octavia.intent import Interpreter as ModelClient
 from octavia.listener import Utterance, Utterances, utterances
 from octavia.log import Log
@@ -32,6 +34,10 @@ class HomeAssistant(Lights, Protocol):
     async def aclose(self) -> None: ...
 
 
+def _no_alert(_message: str) -> None:
+    """Sends nothing."""
+
+
 @dataclass(frozen=True)
 class Outside:
     """What Octavia talks to: the room, the AI server and Home Assistant."""
@@ -41,6 +47,7 @@ class Outside:
     transcriber: Transcriber
     interpreter: Interpreter
     ha: HomeAssistant
+    alert: Callable[[str], None] = _no_alert
 
 
 async def _serve(heard: Utterances, handler: Handler) -> None:
@@ -72,6 +79,7 @@ async def run(config: Config, outside: Outside) -> None:
         Log(config.log_dir),
         heard.follow_up,
         config.speaker_area_id,
+        alert=outside.alert,
     )
 
     async def connect_and_serve() -> None:
@@ -102,19 +110,20 @@ async def run(config: Config, outside: Outside) -> None:
 async def _start(config: Config) -> None:
     player = Player(config.audio_sink)
     interpreter = ModelClient(config.llm_url, config.model)
+    ha = HAClient(
+        config.ha_url, config.ha_token, switch_timeout_s=config.switch_timeout_s
+    )
+    alert = Alerts(partial(ha.notify, config.notify_service))
     try:
         await run(
             config,
             Outside(
-                audio=AudioIn(config.audio_source),
+                audio=AudioIn(config.audio_source, alert=alert),
                 player=player,
                 transcriber=SpeechClient(config.stt_url),
                 interpreter=interpreter,
-                ha=HAClient(
-                    config.ha_url,
-                    config.ha_token,
-                    switch_timeout_s=config.switch_timeout_s,
-                ),
+                ha=ha,
+                alert=alert,
             ),
         )
     finally:
