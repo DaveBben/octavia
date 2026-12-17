@@ -170,7 +170,7 @@ def path(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str
     return str(request.param)
 
 
-@pytest.mark.timeout(300)
+@pytest.mark.timeout(300, func_only=True)  # the warm-up has its own bound
 async def test_ac3_at_least_38_of_40_requests_switch_exactly_the_area_asked(
     path: str, interpreter: Interpreter, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -195,7 +195,7 @@ async def test_ac3_at_least_38_of_40_requests_switch_exactly_the_area_asked(
     assert score >= AC3_BAR, misses
 
 
-@pytest.mark.timeout(30)
+@pytest.mark.timeout(30, func_only=True)
 @pytest.mark.parametrize(
     "row",
     REQUESTS["fresh"],
