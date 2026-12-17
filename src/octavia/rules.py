@@ -3,6 +3,7 @@
 It takes only a sentence that is, whole, one of a few plain shapes with every area
 named in the registry. Anything else is None, and the model decides: a request
 the rules misread is a wrong switch, one they pass on only costs the model's time.
+The exception is AC-8's "toggle" and a bare area name, which they refuse themselves.
 """
 
 import re
@@ -66,6 +67,8 @@ def _clause(text: str, names: set[str]) -> tuple[_State, str, bool] | None:
 
 def parse(transcript: str, registry: Registry) -> list[Intent] | None:
     """The request in `transcript` when it is a plain one, else None.
+
+    [Unsupported()] for "toggle" and for a bare known area name (AC-8).
 
     Areas come back as spoken, lower case, and only when the registry has them;
     resolving them to areas is areas.resolve's job.
