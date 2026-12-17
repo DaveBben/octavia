@@ -189,6 +189,7 @@ def test_talk_unsupported_garbled_and_unknown_areas_go_to_the_model(
         "Octavia, toggle the kitchen",  # AC-8
         "could you toggle the garden octavia",
         "Octavia, toggle the bedroom lights please",
+        "Octavia, toggle the attic",  # any toggle, not only of a known area
         "Octavia, living room.",  # AC-8
         "octavia kitchen island",
         "Octavia, the garden lights",
@@ -207,6 +208,9 @@ def test_toggle_or_a_bare_known_area_is_unsupported(said: str) -> None:
     [
         "octavia flip on the kitchen",  # flip is a real request
         "did octavia toggle the kitchen",  # talk about a toggle
+        "octavia toggled the kitchen",  # a remark, not "toggle"
+        "octavia all the lights",  # not an area name
+        "octavia everything",
         "octavia the living room is cold",  # more than the area
         "octavia attic",  # not an area: the model and the resolver decide
         "octavia lights",  # no area named
