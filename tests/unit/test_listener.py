@@ -836,7 +836,7 @@ async def test_the_request_after_a_name_is_taken_while_the_loop_keeps_listening(
         *range(43, 51),
         *quiet_after(50),
     ]
-    assert [numbers(u.audio) for u in rest] == [list(range(70, 81))]
+    assert [numbers(u.audio) for u in rest] == [[*range(70, 81), *quiet_after(80)]]
     assert wake.fed == list(range(100))
 
 
