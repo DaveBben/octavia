@@ -44,6 +44,16 @@ dev = [
 exclude-newer = "7 days"
 required-version = ">=0.9.17"
 
+# On Linux, torch from PyTorch's CPU-only index: PyPI's Linux wheel pulls in
+# CUDA libraries the container has no GPU for (D6). The Mac keeps PyPI's wheel.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu", marker = "sys_platform == 'linux'" }
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
