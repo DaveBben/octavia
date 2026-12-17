@@ -259,13 +259,14 @@ class Handler:
         registry_read: bool,
     ) -> Outcome:
         switches = [intent for intent in intents if isinstance(intent, SwitchAreas)]
-        if len(switches) < len(intents):
-            other = next(i for i in intents if not isinstance(i, SwitchAreas))
-            return _NOT_A_SWITCH[type(other)]
-        # Down since start: no area is known yet (AC-11).
-        if not registry_read:
+        other = next((i for i in intents if not isinstance(i, SwitchAreas)), None)
+        # Down since start: no area is known yet, so a request the model couldn't
+        # place may only lack the area names (AC-11). Talk and garble keep theirs.
+        if not registry_read and not isinstance(other, NotAddressed | NoRequest):
             self._count("Home Assistant", failed=True)
             return Phrase.CANT_REACH_HA
+        if other is not None:
+            return _NOT_A_SWITCH[type(other)]
         unknown = unreachable = False
         results: list[SwitchResult] = []
         for switch in switches:
