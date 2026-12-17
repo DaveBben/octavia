@@ -38,6 +38,17 @@ docker compose up -d
 To update: `git pull`, then `docker compose up -d --build`. It reads `octavia.toml` from this folder; restart it after editing that file.
 `OCTAVIA_IMAGE_TEST=1 uv run pytest tests/integration/test_image.py` builds the image and checks it, against a stand-in PulseAudio server.
 
+## Test against the real model
+
+Before merging a change to how requests are understood, run the live test by hand from a machine on the home network; CI cannot reach the AI server, so it is skipped everywhere else:
+
+```bash
+OCTAVIA_LIVE_TEST=1 uv run pytest tests/integration/test_live.py -s
+```
+
+It sends the requests in `tests/fixtures/live_requests.toml` through the rules and the real model at `octavia.toml`'s `llm_url`, prints the AC-3 score out of 40 and its misses, and fails below 38 or on any row of the story's own tables (AC-7, 8, 18, 19).
+Edit that file to change the requests or their expected results.
+
 ## Run the checks
 
 ```bash

@@ -1,0 +1,264 @@
+# Requests for the live test against the real model (tests/integration/test_live.py).
+#
+# Each request is the transcript speech-to-text would give, and what the household
+# should get: the areas whose lights turn on, the areas whose lights turn off, and
+# Octavia's reply (a Phrase name, or "nothing" for silence). Every light of a named
+# area switches, and no other light. The reply is SUCCESS unless the row says
+# otherwise.
+#
+# `said` as a list is the name alone, a pause long enough to end the utterance,
+# then the request: two transcripts, the second through the handler's follow-up.
+#
+# Drafted by the code-writer agent on 2026-12-16 at the owner's request, from the
+# story's examples and #1's finding (its own 40 requests were never committed).
+# The owner may edit any row; the bars are AC-3's and stay as they are.
+
+# The household's areas, each with 2 lights; "the lights" means the speaker's room.
+[household]
+areas = ["Living Room", "Kitchen", "Bedroom", "Dining Room", "Office", "Hallway", "Garden"]
+speaker_room = "Living Room"
+
+# AC-3: at least 38 of these 40 switch exactly the areas asked, the right way.
+# 10 with the name first, 10 first with a pause, 10 in the middle, 10 last.
+
+# The name first, no pause.
+[[ac3]]
+said = "Octavia, turn on the living room."
+on = ["Living Room"]
+
+[[ac3]]
+said = "Octavia turn off the kitchen"
+off = ["Kitchen"]
+
+[[ac3]]
+said = "Octavia, switch on the office lights."
+on = ["Office"]
+
+[[ac3]]
+said = "Octavia, can you turn the dining room lights off?"
+off = ["Dining Room"]
+
+[[ac3]]
+said = "Octavia, hallway lights on please."
+on = ["Hallway"]
+
+[[ac3]]
+said = "Octavia, put the garden lights on."
+on = ["Garden"]
+
+[[ac3]]
+said = "Octavia, shut off the bedroom."
+off = ["Bedroom"]
+
+[[ac3]]
+said = "Octavia turn the lights off in the office"
+off = ["Office"]
+
+[[ac3]]
+said = "Octavia, switch the living room off."
+off = ["Living Room"]
+
+[[ac3]]
+said = "Octavia, lights on in the kitchen."
+on = ["Kitchen"]
+
+# The name first, with a pause: short enough to stay in one utterance...
+[[ac3]]
+said = "Octavia... turn on the bedroom."
+on = ["Bedroom"]
+
+[[ac3]]
+said = "Octavia. Turn off the garden lights."
+off = ["Garden"]
+
+[[ac3]]
+said = "Octavia... could you switch off the hallway?"
+off = ["Hallway"]
+
+[[ac3]]
+said = "Octavia. Dining room on."
+on = ["Dining Room"]
+
+[[ac3]]
+said = "Octavia... I want the office lights off."
+off = ["Office"]
+
+# ...or long enough to end it, so the request comes without the name.
+[[ac3]]
+said = ["Octavia.", "Turn on the kitchen lights."]
+on = ["Kitchen"]
+
+[[ac3]]
+said = ["Octavia.", "Switch off the living room."]
+off = ["Living Room"]
+
+[[ac3]]
+said = ["Octavia.", "Can you put the bedroom lights on?"]
+on = ["Bedroom"]
+
+[[ac3]]
+said = ["Octavia.", "Garden off, please."]
+off = ["Garden"]
+
+[[ac3]]
+said = ["Octavia.", "Turn the hallway lights on."]
+on = ["Hallway"]
+
+# The name in the middle.
+[[ac3]]
+said = "Could you, Octavia, turn on the living room lights?"
+on = ["Living Room"]
+
+[[ac3]]
+said = "Hey, Octavia, switch the kitchen off."
+off = ["Kitchen"]
+
+[[ac3]]
+said = "Please, Octavia, turn off the office."
+off = ["Office"]
+
+[[ac3]]
+said = "Okay Octavia turn the garden on."
+on = ["Garden"]
+
+[[ac3]]
+said = "Right, Octavia, bedroom lights off."
+off = ["Bedroom"]
+
+[[ac3]]
+said = "Would you, Octavia, switch on the hallway?"
+on = ["Hallway"]
+
+[[ac3]]
+said = "Living room lights, Octavia, off please."
+off = ["Living Room"]
+
+[[ac3]]
+said = "Kitchen, Octavia, turn it on."
+on = ["Kitchen"]
+
+[[ac3]]
+said = "So Octavia, can you turn off the garden?"
+off = ["Garden"]
+
+[[ac3]]
+said = "Turn on the office, Octavia, please."
+on = ["Office"]
+
+# The name last. The bedroom and garage rows are #1's two misses.
+[[ac3]]
+said = "Turn on the living room, Octavia."
+on = ["Living Room"]
+
+[[ac3]]
+said = "turn the bedroom on octavia"
+on = ["Bedroom"]
+
+[[ac3]]
+said = "turn on the garage lights octavia"
+on = ["Garden"]  # there is no garage: the nearest-sounding area (AC-19)
+
+[[ac3]]
+said = "Kitchen lights off, Octavia."
+off = ["Kitchen"]
+
+[[ac3]]
+said = "Switch off the dining room please Octavia."
+off = ["Dining Room"]
+
+[[ac3]]
+said = "Can you turn the hallway off, Octavia?"
+off = ["Hallway"]
+
+[[ac3]]
+said = "Put the office lights on for me, Octavia."
+on = ["Office"]
+
+[[ac3]]
+said = "Lights off in the garden, Octavia."
+off = ["Garden"]
+
+[[ac3]]
+said = "Turn the lights off, Octavia."
+off = ["Living Room"]  # no room named: the speaker's room (AC-14)
+
+[[ac3]]
+said = "Bedroom off Octavia"
+off = ["Bedroom"]
+
+# The fresh set: the story's own tables. Each must pass on its own.
+# `areas`, when given, replaces the household's areas for that row.
+
+# AC-7: requests versus talk.
+[[fresh]]
+ac = "AC-7"
+said = "Octavia, turn on the living room."
+on = ["Living Room"]
+
+[[fresh]]
+ac = "AC-7"
+said = "Could you, Octavia, turn on the living room?"
+on = ["Living Room"]
+
+[[fresh]]
+ac = "AC-7"
+said = "Did Octavia turn the lights off?"
+reply = "nothing"
+
+[[fresh]]
+ac = "AC-7"
+said = "Octavia is great."
+reply = "nothing"
+
+# AC-8: requests it can't do.
+[[fresh]]
+ac = "AC-8"
+said = "Octavia, dim the living room."
+reply = "COULDNT"
+
+[[fresh]]
+ac = "AC-8"
+said = "Octavia, living room."
+reply = "COULDNT"
+
+[[fresh]]
+ac = "AC-8"
+said = "Octavia, toggle the kitchen."
+reply = "COULDNT"
+
+# AC-18: several areas in one request, one reply.
+[[fresh]]
+ac = "AC-18"
+said = "Octavia, turn on the living room and the kitchen."
+on = ["Living Room", "Kitchen"]
+
+[[fresh]]
+ac = "AC-18"
+said = "Octavia, living room on and kitchen off."
+on = ["Living Room"]
+off = ["Kitchen"]
+
+# AC-19: the exact name first, then the nearest-sounding area.
+[[fresh]]
+ac = "AC-19"
+areas = ["Kitchen", "Kitchen Island"]
+said = "Octavia, turn on the kitchen."
+on = ["Kitchen"]
+
+[[fresh]]
+ac = "AC-19"
+areas = ["Kitchen Island"]
+said = "Octavia, turn on the kitchen."
+on = ["Kitchen Island"]
+
+[[fresh]]
+ac = "AC-19"
+areas = ["Garden"]
+said = "Octavia, turn on the garage."
+on = ["Garden"]
+
+[[fresh]]
+ac = "AC-19"
+areas = ["Bedroom 1", "Bedroom 2"]
+said = "Octavia, turn on bedroom 3."
+reply = "COULDNT"

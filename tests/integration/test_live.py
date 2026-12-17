@@ -1,0 +1,194 @@
+"""The real model through llama-swap (spec §6 Testing: AC-3 text part, 7, 8, 18, 19).
+
+Opt-in, since CI cannot reach the AI server; run by hand before merge:
+OCTAVIA_LIVE_TEST=1 uv run pytest tests/integration/test_live.py -s
+
+Each request goes through the real Handler as the household meets it: the rules
+first, the real model when they can't read it, then the area resolver, against a
+registry holding the row's areas. Only speech to text, Home Assistant and the
+speaker are fakes. The requests and their expected results are in
+tests/fixtures/live_requests.toml; llm_url and model are octavia.toml's.
+"""
+
+import os
+import sys
+import time
+import tomllib
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+import numpy as np
+import numpy.typing as npt
+import pytest
+
+from octavia.ha import SwitchResult
+from octavia.handler import Handler
+from octavia.intent import Interpreter
+from octavia.listener import Utterance
+from octavia.log import RequestLog
+from octavia.registry import Area, Light, Registry
+
+ROOT = Path(__file__).resolve().parents[2]
+CONFIG = tomllib.loads((ROOT / "octavia.toml").read_text())
+REQUESTS = tomllib.loads(
+    (ROOT / "tests" / "fixtures" / "live_requests.toml").read_text()
+)
+HOUSEHOLD: list[str] = REQUESTS["household"]["areas"]
+SPEAKER_ROOM: str = REQUESTS["household"]["speaker_room"]
+AC3_BAR = 38  # of 40 (AC-3)
+
+pytestmark = [
+    pytest.mark.skipif(
+        os.getenv("OCTAVIA_LIVE_TEST") != "1",
+        reason="needs the AI server: OCTAVIA_LIVE_TEST=1 to run",
+    ),
+    pytest.mark.allow_hosts([urlsplit(CONFIG["llm_url"]).hostname]),
+    pytest.mark.integration,
+    pytest.mark.anyio,
+    pytest.mark.slow,  # each request waits on the real model
+]
+
+
+def area_id(name: str) -> str:
+    return name.lower().replace(" ", "_")
+
+
+def lights_of(name: str) -> list[str]:
+    return [f"light.{area_id(name)}_{n}" for n in (1, 2)]
+
+
+def registry(names: list[str]) -> Registry:
+    return Registry(
+        areas=tuple(Area(area_id(n), n) for n in names),
+        lights=tuple(Light(e, area_id(n)) for n in names for e in lights_of(n)),
+    )
+
+
+def utterance() -> Utterance:
+    now = time.monotonic()  # the handler's clock, so the logged timings read true
+    return Utterance(np.ones(1_600, dtype=np.int16), detected_at=now, ended_at=now)
+
+
+@dataclass
+class House:
+    """Speech to text, Home Assistant, the speaker and the log, all fakes."""
+
+    registry: Registry
+    transcripts: list[str]  # what speech to text hears, utterance by utterance
+    registry_read: bool = True
+    switched: dict[str, str] = field(default_factory=dict)  # entity_id -> state
+    logged: list[RequestLog] = field(default_factory=list)
+
+    async def transcribe(self, _audio: npt.NDArray[np.int16]) -> str:
+        return self.transcripts.pop(0)
+
+    async def switch(
+        self, entity_ids: list[str], state: Literal["on", "off"]
+    ) -> SwitchResult:
+        self.switched |= dict.fromkeys(entity_ids, state)
+        return SwitchResult(tuple(entity_ids), (), ())
+
+    async def play(self, wav: Path) -> None:
+        pass
+
+    def record(self, entry: RequestLog) -> None:
+        self.logged.append(entry)
+
+    async def follow_up(self, _utt: Utterance) -> Utterance | None:
+        """The request after a bare name, when the row has one."""
+        return utterance() if self.transcripts else None
+
+
+@dataclass(frozen=True)
+class Heard:
+    switched: dict[str, str]
+    reply: str  # a Phrase name, or "nothing"
+    via_model: bool
+    log: RequestLog
+
+
+async def hear(row: dict[str, Any], interpreter: Interpreter) -> Heard:
+    said = row["said"]
+    house = House(
+        registry(row.get("areas", HOUSEHOLD)),
+        [said] if isinstance(said, str) else list(said),
+    )
+    handler = Handler(
+        transcriber=house,
+        interpreter=interpreter,
+        lights=house,
+        player=house,
+        log=house,
+        follow_up=house.follow_up,
+        speaker_area_id=area_id(SPEAKER_ROOM),
+    )
+    phrase = await handler.handle(utterance())
+    (entry,) = house.logged
+    return Heard(
+        house.switched,
+        phrase.name if phrase else "nothing",
+        entry.ms["model"] is not None,
+        entry,
+    )
+
+
+def expected(row: dict[str, Any]) -> tuple[dict[str, str], str]:
+    """Every light of each named area in its state, nothing else; and the reply."""
+    switched = {
+        e: state
+        for state in ("on", "off")
+        for name in row.get(state, [])
+        for e in lights_of(name)
+    }
+    return switched, row.get("reply", "SUCCESS")
+
+
+@pytest.fixture
+async def interpreter() -> AsyncIterator[Interpreter]:
+    model = Interpreter(CONFIG["llm_url"], CONFIG["model"])
+    yield model
+    await model.aclose()
+
+
+@pytest.mark.timeout(300)
+async def test_ac3_at_least_38_of_40_requests_switch_exactly_the_area_asked(
+    interpreter: Interpreter, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = REQUESTS["ac3"]
+    assert len(rows) == 40
+    misses, via_model = [], 0
+    for row in rows:
+        assert row.get("on") or row.get("off"), row  # AC-3 counts only switches
+        heard = await hear(row, interpreter)
+        via_model += heard.via_model
+        if (heard.switched, heard.reply) != expected(row):
+            misses.append(
+                f"{row['said']!r}: switched {heard.switched}, said {heard.reply}, "
+                f"intents {heard.log.intents}"
+            )
+    score = len(rows) - len(misses)
+    with capsys.disabled():
+        sys.stdout.write(
+            f"\nAC-3: {score}/40 right, {via_model} through the model\n"
+            + "".join(f"  miss: {m}\n" for m in misses)
+        )
+    assert score >= AC3_BAR, misses
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize(
+    "row",
+    REQUESTS["fresh"],
+    ids=[
+        f"{row['ac']}: {row['said']} {row.get('areas', 'household')}"
+        for row in REQUESTS["fresh"]
+    ],
+)
+async def test_each_row_of_the_storys_tables_gets_its_result(
+    row: dict[str, Any], interpreter: Interpreter
+) -> None:
+    heard = await hear(row, interpreter)
+    assert (heard.switched, heard.reply) == expected(row), (heard.via_model, heard.log)
