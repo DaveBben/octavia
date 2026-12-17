@@ -188,6 +188,9 @@ off = ["Bedroom"]
 
 # The fresh set: the story's own tables. Each must pass on its own.
 # `areas`, when given, replaces the household's areas for that row.
+# `rules_decide = true`: the rules answer this one by design, because the model alone
+# got it wrong live (owner, 2026-12-16), so it is held on the household path only.
+# Rows marked "unseen" are wordings none of the prompt's examples paraphrase.
 
 # AC-7: requests versus talk.
 [[fresh]]
@@ -210,6 +213,21 @@ ac = "AC-7"
 said = "Octavia is great."
 reply = "nothing"
 
+[[fresh]]
+ac = "AC-7"  # unseen
+said = "Octavia, would you mind switching the garden off?"
+off = ["Garden"]
+
+[[fresh]]
+ac = "AC-7"  # unseen
+said = "Why did Octavia leave the kitchen on?"
+reply = "nothing"
+
+[[fresh]]
+ac = "AC-7"  # unseen
+said = "My sister thinks Octavia is creepy."
+reply = "nothing"
+
 # AC-8: requests it can't do.
 [[fresh]]
 ac = "AC-8"
@@ -220,10 +238,22 @@ reply = "COULDNT"
 ac = "AC-8"
 said = "Octavia, living room."
 reply = "COULDNT"
+rules_decide = true
 
 [[fresh]]
 ac = "AC-8"
 said = "Octavia, toggle the kitchen."
+reply = "COULDNT"
+rules_decide = true
+
+[[fresh]]
+ac = "AC-8"  # unseen
+said = "Octavia, set the living room to fifty percent."
+reply = "COULDNT"
+
+[[fresh]]
+ac = "AC-8"  # unseen
+said = "Octavia, make the bedroom lights blue."
 reply = "COULDNT"
 
 # AC-18: several areas in one request, one reply.
@@ -237,6 +267,12 @@ ac = "AC-18"
 said = "Octavia, living room on and kitchen off."
 on = ["Living Room"]
 off = ["Kitchen"]
+
+[[fresh]]
+ac = "AC-18"  # unseen
+said = "Octavia, switch off the office and the hallway, and turn on the bedroom."
+on = ["Bedroom"]
+off = ["Office", "Hallway"]
 
 # AC-19: the exact name first, then the nearest-sounding area.
 [[fresh]]

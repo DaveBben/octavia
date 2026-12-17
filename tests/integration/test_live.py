@@ -197,12 +197,18 @@ async def test_ac3_at_least_38_of_40_requests_switch_exactly_the_area_asked(
 
 @pytest.mark.timeout(30, func_only=True)
 @pytest.mark.parametrize(
-    "row",
-    REQUESTS["fresh"],
-    ids=[
-        f"{row['ac']}: {row['said']} {row.get('areas', 'household')}"
+    ("path", "row"),
+    [
+        (path, row)
+        for path in ("handler", "model")
         for row in REQUESTS["fresh"]
+        # The rules decide these by design, as the model alone gets them wrong.
+        if not (path == "model" and row.get("rules_decide"))
     ],
+    ids=lambda v: (
+        v if isinstance(v, str) else f"{v['ac']}: {v['said']} {v.get('areas', '')}"
+    ),
+    indirect=["path"],
 )
 async def test_each_row_of_the_storys_tables_gets_its_result(
     path: str, row: dict[str, Any], interpreter: Interpreter
