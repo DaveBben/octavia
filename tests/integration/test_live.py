@@ -5,7 +5,8 @@ OCTAVIA_LIVE_TEST=1 uv run pytest tests/integration/test_live.py -s
 
 Each request goes through the real Handler as the household meets it: the rules
 first, the real model when they can't read it, then the area resolver, against a
-registry holding the row's areas. Only speech to text, Home Assistant and the
+registry holding the row's areas. Each test runs again with the rules off, so the
+model decides every row, the rows the rules read too. Only speech to text, Home Assistant and the
 speaker are fakes. The requests and their expected results are in
 tests/fixtures/live_requests.toml; llm_url and model are octavia.toml's.
 """
@@ -39,6 +40,7 @@ REQUESTS = tomllib.loads(
 HOUSEHOLD: list[str] = REQUESTS["household"]["areas"]
 SPEAKER_ROOM: str = REQUESTS["household"]["speaker_room"]
 AC3_BAR = 38  # of 40 (AC-3)
+TRIES = 3  # each row of the story's tables, every one must pass
 
 pytestmark = [
     pytest.mark.skipif(
@@ -46,6 +48,7 @@ pytestmark = [
         reason="needs the AI server: OCTAVIA_LIVE_TEST=1 to run",
     ),
     pytest.mark.allow_hosts([urlsplit(CONFIG["llm_url"]).hostname]),
+    pytest.mark.live,
     pytest.mark.integration,
     pytest.mark.anyio,
     pytest.mark.slow,  # each request waits on the real model
@@ -79,7 +82,8 @@ class House:
     registry: Registry
     transcripts: list[str]  # what speech to text hears, utterance by utterance
     registry_read: bool = True
-    switched: dict[str, str] = field(default_factory=dict)  # entity_id -> state
+    # Every (entity_id, state) sent, so a light sent twice, or both ways, shows.
+    switched: list[tuple[str, str]] = field(default_factory=list)
     logged: list[RequestLog] = field(default_factory=list)
 
     async def transcribe(self, _audio: npt.NDArray[np.int16]) -> str:
@@ -88,7 +92,7 @@ class House:
     async def switch(
         self, entity_ids: list[str], state: Literal["on", "off"]
     ) -> SwitchResult:
-        self.switched |= dict.fromkeys(entity_ids, state)
+        self.switched += [(e, state) for e in entity_ids]
         return SwitchResult(tuple(entity_ids), (), ())
 
     async def play(self, wav: Path) -> None:
@@ -104,7 +108,7 @@ class House:
 
 @dataclass(frozen=True)
 class Heard:
-    switched: dict[str, str]
+    switched: list[tuple[str, str]]  # sorted
     reply: str  # a Phrase name, or "nothing"
     via_model: bool
     log: RequestLog
@@ -128,34 +132,47 @@ async def hear(row: dict[str, Any], interpreter: Interpreter) -> Heard:
     phrase = await handler.handle(utterance())
     (entry,) = house.logged
     return Heard(
-        house.switched,
+        sorted(house.switched),
         phrase.name if phrase else "nothing",
         entry.ms["model"] is not None,
         entry,
     )
 
 
-def expected(row: dict[str, Any]) -> tuple[dict[str, str], str]:
-    """Every light of each named area in its state, nothing else; and the reply."""
-    switched = {
-        e: state
+def expected(row: dict[str, Any]) -> tuple[list[tuple[str, str]], str]:
+    """Every light of each named area once, in its state, nothing else; and the reply."""
+    switched = sorted(
+        (e, state)
         for state in ("on", "off")
         for name in row.get(state, [])
         for e in lights_of(name)
-    }
+    )
     return switched, row.get("reply", "SUCCESS")
 
 
 @pytest.fixture
 async def interpreter() -> AsyncIterator[Interpreter]:
+    # One untimed call first, so a model llama-swap must load first costs no row.
+    warm = Interpreter(CONFIG["llm_url"], CONFIG["model"], timeout_s=120)
+    await warm.interpret("octavia turn on the kitchen", HOUSEHOLD)
+    await warm.aclose()
     model = Interpreter(CONFIG["llm_url"], CONFIG["model"])
     yield model
     await model.aclose()
 
 
+# "handler": as the household meets it, the rules first. "model": the rules read
+# nothing, so the real model decides every row, as on any wording the rules miss.
+@pytest.fixture(params=["handler", "model"])
+def path(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    if request.param == "model":
+        monkeypatch.setattr("octavia.rules.parse", lambda *_: None)
+    return str(request.param)
+
+
 @pytest.mark.timeout(300)
 async def test_ac3_at_least_38_of_40_requests_switch_exactly_the_area_asked(
-    interpreter: Interpreter, capsys: pytest.CaptureFixture[str]
+    path: str, interpreter: Interpreter, capsys: pytest.CaptureFixture[str]
 ) -> None:
     rows = REQUESTS["ac3"]
     assert len(rows) == 40
@@ -172,7 +189,7 @@ async def test_ac3_at_least_38_of_40_requests_switch_exactly_the_area_asked(
     score = len(rows) - len(misses)
     with capsys.disabled():
         sys.stdout.write(
-            f"\nAC-3: {score}/40 right, {via_model} through the model\n"
+            f"\nAC-3, {path}: {score}/40 right, {via_model} through the model\n"
             + "".join(f"  miss: {m}\n" for m in misses)
         )
     assert score >= AC3_BAR, misses
@@ -188,7 +205,13 @@ async def test_ac3_at_least_38_of_40_requests_switch_exactly_the_area_asked(
     ],
 )
 async def test_each_row_of_the_storys_tables_gets_its_result(
-    row: dict[str, Any], interpreter: Interpreter
+    path: str, row: dict[str, Any], interpreter: Interpreter
 ) -> None:
-    heard = await hear(row, interpreter)
-    assert (heard.switched, heard.reply) == expected(row), (heard.via_model, heard.log)
+    # The model's answers vary run to run even at temperature 0: one pass is luck.
+    for _ in range(TRIES):
+        heard = await hear(row, interpreter)
+        assert (heard.switched, heard.reply) == expected(row), (
+            heard.via_model,
+            heard.log,
+        )
+        assert heard.via_model or path == "handler"
