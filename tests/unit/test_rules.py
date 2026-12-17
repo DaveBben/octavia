@@ -190,6 +190,8 @@ def test_talk_unsupported_garbled_and_unknown_areas_go_to_the_model(
         "could you toggle the garden octavia",
         "Octavia, toggle the bedroom lights please",
         "Octavia, toggle the attic",  # any toggle, not only of a known area
+        "Octavia, toggle.",
+        "octavia toggle kitchen",
         "Octavia, living room.",  # AC-8
         "octavia kitchen island",
         "Octavia, the garden lights",
