@@ -179,6 +179,20 @@ async def test_an_utterance_is_cut_at_15_seconds_from_the_wake_hit(
 
 
 @pytest.mark.anyio
+async def test_the_quiet_after_the_last_word_is_cut_at_15_seconds_too(
+    clock: FakeClock,
+) -> None:
+    # The name at 20, talk to 204, then quiet: the cap (207 or 208) comes before
+    # the 7 quiet frames end, and nothing after the cap is kept.
+    heard, _ = stream(400, spans(range(205)), [20], clock)
+
+    found = await collect(heard)
+
+    assert numbers(found[0].audio)[-1] in (20 + 187, 20 + 188)
+    assert found[0].ended_at == pytest.approx(START + 204 * FRAME_S)
+
+
+@pytest.mark.anyio
 async def test_a_request_after_the_name_is_cut_at_15_seconds_too(
     clock: FakeClock,
 ) -> None:

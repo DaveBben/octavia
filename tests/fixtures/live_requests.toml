@@ -228,6 +228,11 @@ ac = "AC-7"  # unseen
 said = "My sister thinks Octavia is creepy."
 reply = "nothing"
 
+[[fresh]]
+ac = "AC-7"  # a command one suffix from the talk example "octavia turned the hall lights off again"
+said = "Octavia, turn the kitchen lights off again."
+off = ["Kitchen"]
+
 # AC-8: requests it can't do.
 [[fresh]]
 ac = "AC-8"
