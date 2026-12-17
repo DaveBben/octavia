@@ -54,7 +54,7 @@ with no "on" or "off" is not a switch request.
 
 Otherwise call no tool and answer with exactly one word:
 - IGNORE: only a remark or question about Octavia said to someone else, such as about \
-what Octavia did or left on or off, even when it names an area. A command or request \
+what Octavia did, even when it names an area and says on or off. A command or request \
 to Octavia is never IGNORE.
 - UNSUPPORTED: Octavia is asked for something it can't do: dim, brighten, colour, toggle, \
 scenes, weather, any other question, or an area with no on or off.
@@ -82,7 +82,7 @@ _SHOTS: list[tuple[str, list[tuple[list[str], str]] | str]] = [
     ("honey did you tell octavia about the den", "IGNORE"),
     ("octavia is acting weird again", "IGNORE"),
     # A remark on what Octavia did, with an area and a state in it, is still talk (AC-7).
-    ("octavia left the hall lights off again", "IGNORE"),
+    ("octavia turned the hall lights off again", "IGNORE"),
     ("octavia brighten the study", "UNSUPPORTED"),
     ("octavia study", "UNSUPPORTED"),
     ("octavia guest room", "UNSUPPORTED"),
