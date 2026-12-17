@@ -6,7 +6,8 @@ OCTAVIA_LIVE_TEST=1 uv run pytest tests/integration/test_live.py -s
 Each request goes through the real Handler as the household meets it: the rules
 first, the real model when they can't read it, then the area resolver, against a
 registry holding the row's areas. Each test runs again with the rules off, so the
-model decides every row, the rows the rules read too. Only speech to text, Home Assistant and the
+model decides every row, the rows the rules read too, except the rows marked
+`rules_decide`, which the rules answer by design. Only speech to text, Home Assistant and the
 speaker are fakes. The requests and their expected results are in
 tests/fixtures/live_requests.toml; llm_url and model are octavia.toml's.
 """
