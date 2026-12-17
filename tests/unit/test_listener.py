@@ -27,6 +27,12 @@ def spans(*parts: range) -> set[int]:
     return {n for part in parts for n in part}
 
 
+def quiet_after(last: int) -> list[int]:
+    """The 7 quiet frames (560 ms) after the last word that end an utterance, kept
+    in it so streaming speech to text can finish that word (owner, 2026-12-17)."""
+    return list(range(last + 1, last + 8))
+
+
 class FakeClock:
     def __init__(self) -> None:
         self.now = START
@@ -90,7 +96,7 @@ async def test_a_wake_word_said_last_keeps_the_words_before_it(
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(20, 40))]
+    assert [numbers(u.audio) for u in found] == [[*range(20, 40), *quiet_after(39)]]
 
 
 @pytest.mark.anyio
@@ -109,7 +115,7 @@ async def test_a_wake_word_said_first_runs_on_to_the_end_of_the_request(
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(10, 41))]
+    assert [numbers(u.audio) for u in found] == [[*range(10, 41), *quiet_after(40)]]
 
 
 @pytest.mark.anyio
@@ -122,7 +128,7 @@ async def test_a_wake_word_said_in_the_middle_keeps_both_halves(
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(5, 36))]
+    assert [numbers(u.audio) for u in found] == [[*range(5, 36), *quiet_after(35)]]
 
 
 @pytest.mark.anyio
@@ -134,7 +140,7 @@ async def test_talk_before_a_pause_of_500_ms_or_more_is_left_out(
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(13, 26))]
+    assert [numbers(u.audio) for u in found] == [[*range(13, 26), *quiet_after(25)]]
 
 
 @pytest.mark.anyio
@@ -144,7 +150,7 @@ async def test_talk_before_a_pause_under_500_ms_is_kept(clock: FakeClock) -> Non
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(26))]
+    assert [numbers(u.audio) for u in found] == [[*range(26), *quiet_after(25)]]
 
 
 @pytest.mark.anyio
@@ -153,7 +159,7 @@ async def test_it_goes_back_no_further_than_8_seconds(clock: FakeClock) -> None:
 
     found = await collect(heard)
 
-    assert numbers(found[0].audio) == list(range(50, 150))
+    assert numbers(found[0].audio) == [*range(50, 150), *quiet_after(149)]
 
 
 @pytest.mark.anyio
@@ -185,7 +191,7 @@ async def test_a_request_after_the_name_is_cut_at_15_seconds_too(
 
     assert joined is not None
     ids = numbers(joined.audio)
-    assert ids[:4] == [10, 11, 12, 43]
+    assert ids[:11] == [10, 11, 12, *quiet_after(12), 43]
     # Cut 15 s after the name at 12, not 15 s after the request began at 43.
     assert ids[-1] in (12 + 187, 12 + 188)
 
@@ -202,8 +208,8 @@ async def test_a_second_request_does_not_reach_back_into_the_first(
     found = await collect(heard)
 
     assert [numbers(u.audio) for u in found] == [
-        list(range(10, 21)),
-        list(range(28, 56)),
+        [*range(10, 21), *quiet_after(20)],
+        [*range(28, 56), *quiet_after(55)],
     ]
 
 
@@ -215,7 +221,7 @@ async def test_a_late_wake_hit_does_not_wait_another_500_ms(clock: FakeClock) ->
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(20, 40))]
+    assert [numbers(u.audio) for u in found] == [[*range(20, 40), *quiet_after(39)]]
 
 
 @pytest.mark.anyio
@@ -231,8 +237,8 @@ async def test_one_wake_word_gives_one_utterance_when_the_detector_keeps_firing(
     found = await collect(heard)
 
     assert [numbers(u.audio) for u in found] == [
-        list(range(20, 40)),
-        list(range(100, 111)),
+        [*range(20, 40), *quiet_after(39)],
+        [*range(100, 111), *quiet_after(110)],
     ]
 
 
@@ -246,7 +252,7 @@ async def test_a_score_that_dips_for_a_moment_and_rises_again_is_still_one_name(
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(20, 40))]
+    assert [numbers(u.audio) for u in found] == [[*range(20, 40), *quiet_after(39)]]
 
 
 @pytest.mark.anyio
@@ -284,8 +290,8 @@ async def test_a_later_utterance_gets_its_own_15_seconds(clock: FakeClock) -> No
     found = await collect(heard)
 
     assert [numbers(u.audio) for u in found] == [
-        [10, 11, 12],
-        list(range(300, 331)),
+        [10, 11, 12, *quiet_after(12)],
+        [*range(300, 331), *quiet_after(330)],
     ]
 
 
@@ -299,7 +305,7 @@ async def test_a_hit_6_frames_after_the_last_one_is_still_the_same_name(
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(20, 40))]
+    assert [numbers(u.audio) for u in found] == [[*range(20, 40), *quiet_after(39)]]
 
 
 @pytest.mark.anyio
@@ -314,8 +320,8 @@ async def test_a_hit_7_frames_after_the_last_one_is_a_new_name(
     found = await collect(heard)
 
     assert [numbers(u.audio) for u in found] == [
-        list(range(20, 40)),
-        list(range(53, 61)),
+        [*range(20, 40), *quiet_after(39)],
+        [*range(53, 61), *quiet_after(60)],
     ]
 
 
@@ -327,7 +333,7 @@ async def test_a_name_in_the_first_second_after_starting_is_heard(
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(11))]
+    assert [numbers(u.audio) for u in found] == [[*range(11), *quiet_after(10)]]
 
 
 @pytest.mark.anyio
@@ -341,8 +347,8 @@ async def test_a_name_said_while_the_first_request_is_still_being_handled_is_hea
     found = await collect(heard)
 
     assert [numbers(u.audio) for u in found] == [
-        list(range(10, 21)),
-        list(range(32, 51)),
+        [*range(10, 21), *quiet_after(20)],
+        [*range(32, 51), *quiet_after(50)],
     ]
 
 
@@ -354,7 +360,7 @@ async def test_the_utterance_ends_after_500_ms_of_silence(clock: FakeClock) -> N
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(10, 31))]
+    assert [numbers(u.audio) for u in found] == [[*range(10, 31), *quiet_after(30)]]
 
 
 @pytest.mark.anyio
@@ -367,7 +373,37 @@ async def test_a_pause_under_500_ms_does_not_end_the_utterance(
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(10, 46))]
+    assert [numbers(u.audio) for u in found] == [[*range(10, 46), *quiet_after(45)]]
+
+
+@pytest.mark.anyio
+async def test_an_utterance_holds_the_quiet_after_its_last_word_but_ends_at_that_word(
+    clock: FakeClock,
+) -> None:
+    # A bare "Octavia." at 25-31: cut at its last speech frame, the server's
+    # streaming speech to text gave "Octav" (room test, owner 2026-12-17).
+    heard, _ = stream(50, spans(range(25, 32)), [31], clock)
+
+    found = await collect(heard)
+
+    assert [numbers(u.audio) for u in found] == [[*range(25, 39)]]
+    assert found[0].ended_at == pytest.approx(START + 31 * FRAME_S)
+
+
+@pytest.mark.anyio
+async def test_a_request_after_a_bare_name_holds_the_quiet_after_its_last_word_too(
+    clock: FakeClock,
+) -> None:
+    # The name at 25-31, the request at 60-75, then quiet to the end at 100.
+    heard, _ = stream(100, spans(range(25, 32), range(60, 76)), [31], clock)
+    first = await anext(heard)
+    await collect(heard)
+
+    joined = await heard.follow_up(first)
+
+    assert joined is not None
+    assert numbers(joined.audio) == [*range(25, 39), *range(60, 83)]
+    assert joined.ended_at == pytest.approx(START + 75 * FRAME_S)
 
 
 @pytest.mark.anyio
@@ -382,7 +418,7 @@ async def test_it_says_when_the_name_was_heard_and_when_the_speech_ended(
     assert found[0].ended_at == pytest.approx(START + 30 * FRAME_S)
 
 
-# already passing: replaces a clip guard the retrained model broke; an end
+# already passing: replaces a clip guard the retrained model broke; an ended_at
 # stretched to the hit fails it.
 @pytest.mark.anyio
 async def test_a_name_heard_after_the_last_word_ends_the_utterance_before_it_was_heard(
@@ -394,7 +430,7 @@ async def test_a_name_heard_after_the_last_word_ends_the_utterance_before_it_was
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(10, 31))]
+    assert [numbers(u.audio) for u in found] == [[*range(10, 31), *quiet_after(30)]]
     assert found[0].detected_at == pytest.approx(START + 31 * FRAME_S)
     assert found[0].ended_at == pytest.approx(START + 30 * FRAME_S)
 
@@ -416,8 +452,8 @@ async def test_each_time_the_name_is_heard_gives_its_own_utterance(
     found = await collect(heard)
 
     assert [numbers(u.audio) for u in found] == [
-        list(range(10, 21)),
-        list(range(40, 51)),
+        [*range(10, 21), *quiet_after(20)],
+        [*range(40, 51), *quiet_after(50)],
     ]
 
 
@@ -447,7 +483,12 @@ async def test_a_request_after_a_pause_is_joined_to_the_name(clock: FakeClock) -
     joined = await heard.follow_up(first)
 
     assert joined is not None
-    assert numbers(joined.audio) == [10, 11, 12, *range(43, 61)]
+    assert numbers(joined.audio) == [
+        *range(10, 13),
+        *quiet_after(12),
+        *range(43, 61),
+        *quiet_after(60),
+    ]
     assert joined.detected_at == pytest.approx(first.detected_at)
     assert joined.ended_at == pytest.approx(START + 60 * FRAME_S)
 
@@ -465,7 +506,12 @@ async def test_the_request_after_a_name_ends_after_500_ms_of_silence(
     joined = await heard.follow_up(first)
 
     assert joined is not None
-    assert numbers(joined.audio) == [10, 11, 12, *range(43, 51)]
+    assert numbers(joined.audio) == [
+        *range(10, 13),
+        *quiet_after(12),
+        *range(43, 51),
+        *quiet_after(50),
+    ]
 
 
 @pytest.mark.anyio
@@ -480,7 +526,12 @@ async def test_a_request_just_inside_5_seconds_after_the_name_is_accepted(
     joined = await heard.follow_up(first)
 
     assert joined is not None
-    assert numbers(joined.audio) == [10, 11, 12, *range(82, 91)]
+    assert numbers(joined.audio) == [
+        *range(10, 13),
+        *quiet_after(12),
+        *range(82, 91),
+        *quiet_after(90),
+    ]
 
 
 @pytest.mark.anyio
@@ -525,7 +576,7 @@ async def test_listening_goes_on_after_a_request_that_never_came(
     later = await anext(heard)  # the one loop reads on, past the 5 s wait
 
     assert await heard.follow_up(first) is None
-    assert numbers(later.audio) == list(range(100, 111))
+    assert numbers(later.audio) == [*range(100, 111), *quiet_after(110)]
 
 
 @pytest.mark.anyio
@@ -633,7 +684,7 @@ async def test_frames_within_the_echo_tail_after_a_reply_are_echo_and_after_it_s
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(kept)]
+    assert [numbers(u.audio) for u in found] == [[*kept, *quiet_after(39)]]
 
 
 @pytest.mark.anyio
@@ -654,13 +705,13 @@ async def test_the_pre_roll_never_reaches_back_before_the_end_of_the_last_reply(
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(kept)]
+    assert [numbers(u.audio) for u in found] == [[*kept, *quiet_after(39)]]
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("replying", "kept"),
-    [(range(12, 17), list(range(17, 31))), (range(12, 21), [])],
+    [(range(12, 17), [*range(17, 31), *quiet_after(30)]), (range(12, 21), [])],
     ids=["reply_ends_just_after_the_name", "reply_runs_on_over_560_ms"],
 )
 async def test_a_name_said_over_a_reply_is_dropped_with_it(
@@ -724,9 +775,10 @@ async def test_a_hit_with_no_speech_and_no_reply_still_sends_a_frame(
 @pytest.mark.parametrize(
     ("replying", "kept"),
     [
-        (range(32, 35), [*range(10, 31)]),
-        (range(20, 25), [*range(10, 20), *range(25, 41)]),
-        (range(13, 18), [*range(10, 13), *range(18, 41)]),
+        # The quiet after the last word keeps no reply: 31, then 35-37.
+        (range(32, 35), [*range(10, 32), 35, 36, 37]),
+        (range(20, 25), [*range(10, 20), *range(25, 41), *quiet_after(40)]),
+        (range(13, 18), [*range(10, 13), *range(18, 41), *quiet_after(40)]),
     ],
     ids=["after_the_last_word", "in_the_middle", "on_the_frame_after_the_name"],
 )
@@ -758,7 +810,7 @@ async def test_a_follow_up_takes_no_reply_and_nothing_from_before_it(
     joined = await heard.follow_up(first)
 
     assert joined is not None
-    assert numbers(joined.audio) == list(range(40, 51))
+    assert numbers(joined.audio) == [*range(40, 51), *quiet_after(50)]
 
 
 @pytest.mark.anyio
@@ -778,7 +830,12 @@ async def test_the_request_after_a_name_is_taken_while_the_loop_keeps_listening(
     rest = await reading
 
     assert joined is not None
-    assert numbers(joined.audio) == [10, 11, 12, *range(43, 51)]
+    assert numbers(joined.audio) == [
+        *range(10, 13),
+        *quiet_after(12),
+        *range(43, 51),
+        *quiet_after(50),
+    ]
     assert [numbers(u.audio) for u in rest] == [list(range(70, 81))]
     assert wake.fed == list(range(100))
 
@@ -819,7 +876,12 @@ async def test_the_request_after_a_bare_name_is_taken_whatever_the_loop_also_hea
 
     assert len(rest) == len(hits) - 1
     assert joined is not None
-    assert numbers(joined.audio) == [10, 11, 12, *range(43, 62)]
+    assert numbers(joined.audio) == [
+        *range(10, 13),
+        *quiet_after(12),
+        *range(43, 62),
+        *quiet_after(61),
+    ]
 
 
 @pytest.mark.anyio
@@ -859,7 +921,12 @@ async def test_a_bare_name_gets_its_request_though_the_loop_has_heard_another_na
     joined = await heard.follow_up(first)
 
     assert joined is not None
-    assert numbers(joined.audio) == [10, 11, 12, *range(30, 36)]
+    assert numbers(joined.audio) == [
+        *range(10, 13),
+        *quiet_after(12),
+        *range(30, 36),
+        *quiet_after(35),
+    ]
 
 
 @pytest.mark.anyio
@@ -875,7 +942,12 @@ async def test_a_pause_of_6_frames_inside_the_request_after_a_name_keeps_it_goin
     joined = await heard.follow_up(first)
 
     assert joined is not None
-    assert numbers(joined.audio) == [10, 11, 12, *range(43, 61)]
+    assert numbers(joined.audio) == [
+        *range(10, 13),
+        *quiet_after(12),
+        *range(43, 61),
+        *quiet_after(60),
+    ]
 
 
 @pytest.mark.anyio
@@ -891,7 +963,12 @@ async def test_a_request_that_begins_on_the_first_frame_after_the_name_ends_is_k
     joined = await heard.follow_up(first)
 
     assert joined is not None
-    assert numbers(joined.audio) == [10, 11, 12, *range(20, 28)]
+    assert numbers(joined.audio) == [
+        *range(10, 13),
+        *quiet_after(12),
+        *range(20, 28),
+        *quiet_after(27),
+    ]
 
 
 class FakeSilero:
@@ -997,7 +1074,7 @@ async def test_a_frame_read_exactly_echo_tail_ms_after_a_reply_is_echo(
     found = await collect(heard)
 
     assert (START + 15 * FRAME_S) - ended_at == 0.25  # what this test needs
-    assert [numbers(u.audio) for u in found] == [list(range(16, 40))]
+    assert [numbers(u.audio) for u in found] == [[*range(16, 40), *quiet_after(39)]]
 
 
 @pytest.mark.anyio
@@ -1019,4 +1096,4 @@ async def test_the_pre_roll_reaching_back_over_a_short_reply_keeps_none_of_its_t
 
     found = await collect(heard)
 
-    assert [numbers(u.audio) for u in found] == [list(range(16, 40))]
+    assert [numbers(u.audio) for u in found] == [[*range(16, 40), *quiet_after(39)]]
