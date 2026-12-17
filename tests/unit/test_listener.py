@@ -178,6 +178,8 @@ async def test_an_utterance_is_cut_at_15_seconds_from_the_wake_hit(
     assert found[0].ended_at == pytest.approx(START + ids[-1] * FRAME_S)
 
 
+# already passing: guards that the kept quiet stops at the 15 s cut; reading on
+# through the quiet past the cut fails it.
 @pytest.mark.anyio
 async def test_the_quiet_after_the_last_word_is_cut_at_15_seconds_too(
     clock: FakeClock,

@@ -1437,6 +1437,47 @@ async def test_home_assistant_down_since_boot_counts_as_failing_each_request() -
 
 
 @pytest.mark.anyio
+async def test_requests_the_model_cant_place_with_home_assistant_down_since_boot_count_too() -> (
+    None
+):
+    # already passing: counting only boot requests the model switches fails it.
+    # The room case: given no area names, the model answers UNSUPPORTED each time.
+    w, sent = alerting(
+        [PLAIN] * 3,
+        model={PLAIN: [Unsupported()]},
+        registry=Registry(),
+        registry_read=False,
+        reachable=False,
+    )
+
+    await handle_all(w, 3)
+
+    assert sent == [HA_ALERT]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "intent", [NotAddressed(), NoRequest()], ids=["talk", "garble"]
+)
+async def test_talk_or_garble_with_home_assistant_down_since_boot_is_not_counted(
+    intent: Intent,
+) -> None:
+    # already passing: guards that only requests count; counting before the talk
+    # and garble exclusion fails it.
+    w, sent = alerting(
+        [PLAIN] * 3,
+        model={PLAIN: [intent]},
+        registry=Registry(),
+        registry_read=False,
+        reachable=False,
+    )
+
+    await handle_all(w, 3)
+
+    assert sent == []
+
+
+@pytest.mark.anyio
 async def test_requests_that_never_reach_home_assistant_neither_end_nor_add_to_its_count() -> (
     None
 ):
